@@ -1049,8 +1049,12 @@ function open_settings_modal() {
     } else {
       openOnLoginRow.classList.remove('row-disabled');
       openOnLoginToggle.disabled = false;
-      openOnLoginHint.textContent = t('settings.login_hint');
+      openOnLoginHint.textContent = t(openOnLogin && openOnLogin.blocked_by_windows
+        ? 'settings.login_blocked_windows' : 'settings.login_hint');
     }
+
+    document.getElementById('updater_theme_group').hidden = !(openOnLogin && openOnLogin.supported);
+    document.getElementById('updaterTheme').value = settings.updater_theme || 'gray';
 
     // Close-to-tray toggle — default to true if the API failed.
     const trayToggle = document.getElementById('closeToTrayToggle');
@@ -1525,6 +1529,9 @@ async function save_settings() {
     const results = await Promise.all([
       ...scheduleCalls, startupCall, openOnLoginCall, closeToTrayCall,
     ]);
+    if (openOnLoginInfo && openOnLoginInfo.supported && pywebview.api.set_updater_theme) {
+      await pywebview.api.set_updater_theme(document.getElementById('updaterTheme').value);
+    }
     const startupOk = results[scheduleCalls.length];
     const openOnLoginOk = results[scheduleCalls.length + 1];
     const scheduleResults = results.slice(0, scheduleCalls.length);

@@ -150,6 +150,7 @@ class GlobalSettingsManager:
             "detected_locale": "",  # filled by the GUI from navigator.language
             # UI language: "auto" follows Windows / region, else "en", "es", "pt", "zh".
             "ui_language": "auto",
+            "updater_theme": "gray",
             # Delay range for normal manual searches
             "manual_search_delay_min": 4.0,
             "manual_search_delay_max": 10.0,

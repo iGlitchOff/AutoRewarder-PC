@@ -7,11 +7,47 @@
   <style>
     :root {
       color-scheme: light;
+      --paper: #e9edf1;
+      --wash: #d8dfe6;
+      --ink: #202c3a;
+      --muted: #4c5968;
+      --blue: #2d5c9e;
+      --track: #ccd5df;
+      --emblem: #dde5ef;
+      --edge: #b9c9dd;
+      --signal: #3f71ad;
+      --button: #29496e;
+      --hover: #dbe3ed;
+      --retry-hover: #1c487f;
+    }
+    :root[data-theme="light"] {
       --paper: #f5f8ff;
+      --wash: #d5e6ff;
       --ink: #142b4e;
       --muted: #4d6281;
       --blue: #225bcc;
       --track: #dbe5f4;
+      --emblem: #e3edff;
+      --edge: #c1d5fa;
+      --signal: #3077e1;
+      --button: #244675;
+      --hover: #e5edfc;
+      --retry-hover: #194caf;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --paper: #252a31;
+      --wash: #343d49;
+      --ink: #f3f5f9;
+      --muted: #c0cad8;
+      --blue: #3a6ab4;
+      --track: #444e5c;
+      --emblem: #303d50;
+      --edge: #526984;
+      --signal: #91baff;
+      --button: #d0e1fb;
+      --hover: #394758;
+      --retry-hover: #2d5390;
     }
     * { box-sizing: border-box; }
     html, body { min-height: 100%; margin: 0; }
@@ -28,7 +64,7 @@
       grid-template-rows: auto auto auto auto 1fr auto;
       justify-items: center;
       align-content: center;
-      background: radial-gradient(ellipse at 50% -20%, #d5e6ff 0%, var(--paper) 62%);
+      background: radial-gradient(ellipse at 50% -20%, var(--wash) 0%, var(--paper) 62%);
     }
     .emblem {
       position: relative;
@@ -38,8 +74,8 @@
       height: 78px;
       margin: 0 0 12px;
       border-radius: 50%;
-      background: #e3edff;
-      border: 1px solid #c1d5fa;
+      background: var(--emblem);
+      border: 1px solid var(--edge);
     }
     .logo {
       width: 51px;
@@ -50,8 +86,8 @@
       position: absolute;
       inset: -1px;
       border: 2px solid transparent;
-      border-top-color: #3077e1;
-      border-right-color: #3077e1;
+      border-top-color: var(--signal);
+      border-right-color: var(--signal);
       border-radius: 50%;
       animation: spin 2.7s linear infinite;
     }
@@ -78,15 +114,15 @@
       padding: 7px 12px;
       border: 1px solid transparent;
       border-radius: 7px;
-      color: #244675;
+      color: var(--button);
       background: transparent;
       font: 600 12px "Segoe UI", sans-serif;
       cursor: pointer;
     }
     button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-    button:hover { background: #e5edfc; }
+    button:hover { background: var(--hover); }
     #retry-btn { color: white; background: var(--blue); }
-    #retry-btn:hover { background: #194caf; }
+    #retry-btn:hover { background: var(--retry-hover); }
     .card[data-state="error"] .signal, .card[data-state="finished"] .signal { display: none; }
     .card[data-state="error"] .logo, .card[data-state="finished"] .logo { animation: none; }
     @keyframes spin { to { transform: rotate(360deg); } }
@@ -174,6 +210,7 @@
     window.addEventListener("pywebviewready", function () {
       pywebview.api.get_settings().then(function (settings) {
         lang = settings.ui_locale || "en";
+        document.documentElement.dataset.theme = settings.updater_theme || "gray";
         render("closing", 0);
         return runUpdate();
       }).catch(function (error) {

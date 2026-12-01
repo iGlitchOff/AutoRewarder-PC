@@ -6,6 +6,12 @@ from ctypes import wintypes
 
 from .config import GUI_DIR
 
+UPDATER_BACKGROUNDS = {"gray": "#e9edf1", "light": "#f5f8ff", "dark": "#252a31"}
+
+
+def normalize_updater_theme(value):
+    return value if isinstance(value, str) and value in UPDATER_BACKGROUNDS else "gray"
+
 
 def _round_window(window):
     form = window.native
@@ -34,7 +40,7 @@ def _round_window(window):
         gdi.DeleteObject(shape)
 
 
-def create_update_window(webview, api):
+def create_update_window(webview, api, theme):
     window = webview.create_window(
         "AutoRewarder Update",
         os.path.join(GUI_DIR, "updater.html"),
@@ -46,7 +52,7 @@ def create_update_window(webview, api):
         easy_drag=False,
         on_top=True,
         shadow=False,
-        background_color="#f5f8ff",
+        background_color=UPDATER_BACKGROUNDS[normalize_updater_theme(theme)],
     )
     window.events.before_show += _round_window
     # A second window created by an already-running WebView can be shown

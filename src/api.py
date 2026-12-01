@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .config import (
     APP_DIR,
+    ASSETS_DIR,
     GUI_DIR,
     REPO,
     CURRENT_VERSION,
@@ -43,8 +44,8 @@ from .utils import (
     release_is_newer,
     wait_or_stop,
 )
-from .windows_update import UPDATER_NAME, package_directory
-from .update_window import create_update_window
+from .windows_update import UPDATER_NAME, installed_helper_matches, package_directory
+from .update_window import create_update_window, normalize_updater_theme
 from .accounts import (
     AccountManager,
     AccountMetaManager,
@@ -833,6 +834,8 @@ class AutoRewarderAPI:
                 str(os.getpid()),
                 "--language",
                 self.ui_locale(),
+                "--theme",
+                self.get_updater_theme(),
                 "--target",
                 sys.executable,
             ]
@@ -878,7 +881,7 @@ class AutoRewarderAPI:
                 "error": "This update requires the packaged Windows app.",
             }
         helper = Path(sys.executable).parent / UPDATER_NAME
-        if helper.is_file():
+        if installed_helper_matches(helper, ASSETS_DIR):
             try:
                 return self._launch_windows_updater(helper, url, asset_name)
             except OSError as exc:
@@ -897,7 +900,9 @@ class AutoRewarderAPI:
         if self._webview_window is not None:
             self._webview_window.hide()
         self._update_window_close_allowed = False
-        self._update_window = create_update_window(webview, self)
+        self._update_window = create_update_window(
+            webview, self, self.get_updater_theme()
+        )
         try:
             self._update_window.events.closing += self._block_update_window_close
         except Exception:
@@ -1049,9 +1054,21 @@ class AutoRewarderAPI:
     # Exposed to JS: global settings
     # ------------------------------------------------------------------
 
+    def get_updater_theme(self):
+        return normalize_updater_theme(
+            self.global_settings.get_settings().get("updater_theme")
+        )
+
+    def set_updater_theme(self, theme):
+        settings = self.global_settings.settings_for_update()
+        settings["updater_theme"] = normalize_updater_theme(theme)
+        self.global_settings.save_settings(settings)
+        return True
+
     def get_settings(self):
         """Return global settings (hide_browser, current_account_id, schema_version)."""
         data = self.global_settings.get_settings()
+        data["updater_theme"] = normalize_updater_theme(data.get("updater_theme"))
         data["app_version"] = CURRENT_VERSION
         data["windows_locale"] = _windows_ui_locale()
         data["ui_locale"] = self.ui_locale()
@@ -2305,11 +2322,28 @@ class AutoRewarderAPI:
 
     def get_open_on_login(self):
         """Return whether the GUI is configured to open at Windows sign-in."""
+        supported = platform.system() == "Windows"
+        enabled = bool(
+            self.global_settings.get_settings().get("launch_on_login", False)
+        )
+        blocked_by_windows = False
+        if supported and enabled:
+            import winreg
+
+            startup_path = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, startup_path) as key:
+                    state, kind = winreg.QueryValueEx(key, _LOGIN_RUN_VALUE)
+                    # Keep the user's Windows Startup apps decision intact.
+                    blocked_by_windows = (
+                        kind == winreg.REG_BINARY and state[:1] == b"\x03"
+                    )
+            except OSError:
+                pass
         return {
-            "supported": platform.system() == "Windows",
-            "enabled": bool(
-                self.global_settings.get_settings().get("launch_on_login", False)
-            ),
+            "supported": supported,
+            "enabled": enabled,
+            "blocked_by_windows": blocked_by_windows,
         }
 
     def set_open_on_login(self, enabled):

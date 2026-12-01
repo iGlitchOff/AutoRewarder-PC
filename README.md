@@ -2,7 +2,7 @@
 
 AutoRewarder PC es la aplicación de Windows que centraliza las búsquedas y tareas de Microsoft Rewards desde una interfaz gráfica. También puede coordinarse con la aplicación móvil para enviar comandos, consultar el estado del teléfono y ejecutar las búsquedas móviles disponibles.
 
-> Versión documentada: **4.5.2**<br>
+> Versión documentada: **4.5.3**<br>
 > Repositorio de esta distribución: [iGlitchOff/AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC)
 
 ## Qué hace
@@ -57,11 +57,14 @@ Si junto al ejecutable ya existe una carpeta `config`, esa instalación guarda a
 
 1. Cierra AutoRewarder y el helper, incluido su icono en la bandeja.
 2. Guarda una copia de `%LOCALAPPDATA%\AutoRewarder` y, si existe, de la carpeta `config` junto al ejecutable.
-3. Descarga el ZIP oficial y extráelo en una carpeta temporal. En el ZIP normal de `4.5.2`, usa la carpeta `AutoRewarder` para la instalación normal. El ZIP portable trae sus ejecutables en la raíz.
+3. Descarga el ZIP oficial y extráelo en una carpeta temporal. En el ZIP normal, usa la carpeta `AutoRewarder` para la instalación normal. El ZIP portable trae sus ejecutables en la raíz.
 4. En la carpeta de instalación original, mueve fuera el ejecutable actual y `AutoRewarder-Updater.exe`. En la edición normal, mueve también `_internal` completo. Si Windows impide mover un archivo, cierra el proceso que lo usa o reinicia Windows antes de continuar.
 5. Copia a la carpeta de instalación el ejecutable de tu edición, `AutoRewarder-Updater.exe` y, en la normal, `_internal`. Abre el ejecutable de la misma edición. Si necesitas volver a la versión anterior, cierra AutoRewarder, retira esos archivos nuevos y devuelve sus equivalentes guardados.
 
-Si se interrumpió una actualización de `4.5.2`, el helper intenta recuperar sus archivos al reintentar. Si te pide recuperar una copia de `.autorewarder-update\backup`, cierra la aplicación y el helper, haz una copia de esa carpeta y devuelve los archivos respaldados a la raíz de la instalación. Usa el ZIP oficial si falta alguno de los archivos del programa.
+Si se interrumpió una actualización, el helper intenta recuperar sus archivos al reintentar. Si te pide recuperar una copia de `.autorewarder-update\backup`, cierra la aplicación y el helper, haz una copia de esa carpeta y devuelve los archivos respaldados a la raíz de la instalación. Usa el ZIP oficial si falta alguno de los archivos del programa.
+
+
+Si `4.5.2` ya está instalada pero sigue en pantalla el actualizador oscuro anterior, cierra AutoRewarder y finaliza **AutoRewarder-Updater.exe** desde el Administrador de tareas. Si Windows impide cerrarlo, reinicia antes de actualizar. Sigue los pasos anteriores con el ZIP normal de `4.5.3` si AutoRewarder está en `C:\Program Files\AutoRewarder`. Windows puede pedir permiso de administrador al copiar. El tema se elige en **Ajustes → Apariencia del actualizador**.
 
 ## Instalación con instalador
 

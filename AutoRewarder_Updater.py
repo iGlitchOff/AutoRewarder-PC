@@ -19,7 +19,7 @@ from pathlib import Path
 import webview
 
 from src.config import ASSETS_DIR
-from src.update_window import create_update_window
+from src.update_window import create_update_window, normalize_updater_theme
 from src.utils import (
     download_release_asset,
     extract_release_package,
@@ -97,7 +97,10 @@ class UpdaterAPI:
             self._progress("error", 0, str(exc))
 
     def get_settings(self):
-        return {"ui_locale": self.args.language or "en"}
+        return {
+            "ui_locale": self.args.language or "en",
+            "updater_theme": normalize_updater_theme(self.args.theme),
+        }
 
     def start_update(self):
         with self._lock:
@@ -225,9 +228,10 @@ def main():
     parser.add_argument("--language", default="en")
     parser.add_argument("--target", required=True)
     parser.add_argument("--package", default="")
+    parser.add_argument("--theme", default="gray")
     args = parser.parse_args()
     api = UpdaterAPI(args)
-    window = create_update_window(webview, api)
+    window = create_update_window(webview, api, args.theme)
     api.window = window
     _install_updater_tray(api)
     window.events.closing += lambda *_args: api.can_close

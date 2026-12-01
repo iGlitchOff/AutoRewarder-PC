@@ -1,6 +1,7 @@
 """Stage and replace only the files owned by the Windows distribution."""
 
 import ctypes
+import hashlib
 import os
 import shutil
 from ctypes import wintypes
@@ -10,6 +11,20 @@ from pathlib import Path
 UPDATER_NAME = "AutoRewarder-Updater.exe"
 PORTABLE_NAME = "AutoRewarder-Portable.exe"
 NORMAL_NAME = "AutoRewarder.exe"
+
+
+def installed_helper_matches(helper, assets):
+    """Use the installed helper only if it matches this build's bundled hash."""
+    try:
+        expected = (
+            (Path(assets) / helper.with_suffix(".sha256").name)
+            .read_text(encoding="ascii")
+            .strip()
+        )
+        with helper.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == expected
+    except (OSError, UnicodeError):
+        return False
 
 
 def package_directory(root, target):

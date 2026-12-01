@@ -1,6 +1,7 @@
 """Bundle both Windows editions, including the first upgrade from v4.5.1."""
 
 import argparse
+import hashlib
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -21,6 +22,15 @@ def main():
         parser.error("Build the normal, portable, and updater specs first.")
     if not (normal / "_internal").is_dir():
         parser.error("The normal build is missing its runtime.")
+
+    checksum = normal / "_internal" / "assets" / "AutoRewarder-Updater.sha256"
+    with helper.open("rb") as stream:
+        expected = hashlib.file_digest(stream, "sha256").hexdigest()
+    if (
+        not checksum.is_file()
+        or checksum.read_text(encoding="ascii").strip() != expected
+    ):
+        parser.error("Build the updater spec first, then rebuild both app specs.")
 
     suffix = f"v{args.version}.zip"
     args.output.mkdir(exist_ok=True, parents=True)

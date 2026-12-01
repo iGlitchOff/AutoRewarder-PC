@@ -1,6 +1,7 @@
 """Generate the compressed GUI bundle embedded into the main executable."""
 
 import base64
+import hashlib
 import io
 import os
 import tempfile
@@ -38,17 +39,33 @@ def main():
         "",
     ]
     generated = "\n".join(lines).encode("utf-8")
-    if OUTPUT.is_file() and OUTPUT.read_bytes() == generated:
-        return
-    with tempfile.NamedTemporaryFile(dir=OUTPUT.parent, delete=False) as tmp:
+    if _write_changed(OUTPUT, generated):
+        print(f"Embedded {len(chunks)} encoded chunks into {OUTPUT}")
+
+
+def _write_changed(path, content):
+    if path.is_file() and path.read_bytes() == content:
+        return False
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         temporary = Path(tmp.name)
-        tmp.write(generated)
+        tmp.write(content)
     try:
-        os.replace(temporary, OUTPUT)
+        os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-    file_count = sum(1 for path in GUI_DIR.rglob("*") if path.is_file())
-    print(f"Embedded {file_count} GUI files into {OUTPUT}")
+    return True
+
+
+def windows_updater_fingerprint(dist):
+    """Embed the hash of the helper built for this Windows distribution."""
+    helper = Path(dist) / "AutoRewarder-Updater.exe"
+    if not helper.is_file():
+        return []
+    with helper.open("rb") as stream:
+        fingerprint = hashlib.file_digest(stream, "sha256").hexdigest()
+    checksum = helper.with_suffix(".sha256")
+    _write_changed(checksum, (fingerprint + "\n").encode("ascii"))
+    return [(str(checksum), "assets")]
 
 
 if __name__ == "__main__":
