@@ -1047,7 +1047,12 @@ class NewDashboardDailySet:
         return daily_ok
 
     def collect_for_you(self, driver):
-        """Incomplete punchcards still open on /earn. No static catalog, no ghosts."""
+        """Read incomplete punchcards from Rewards and the /earn page."""
+        if not self._already_on(driver, EARN_URL) and self._safe_get(driver, EARN_URL):
+            self._wait_ready(driver, timeout=8)
+        if not (driver.current_url or "").startswith("https://rewards.bing.com/"):
+            return []
+
         items = []
         seen = set()
 
@@ -1094,9 +1099,6 @@ class NewDashboardDailySet:
             _add(url, title, prog, url, "quest")
 
         try:
-            if "rewards.bing.com/earn" not in (driver.current_url or ""):
-                self._safe_get(driver, EARN_URL)
-                self._wait_ready(driver, timeout=8)
             self._expand_all(driver)
             quests = driver.execute_script(_QUESTS_JS) or []
         except Exception:

@@ -1000,45 +1000,40 @@ class AutoRewarderAPI:
             return
 
         self.is_driver_loading = True
+        driver_manager = self.driver_manager
         try:
             account_id = self.account_manager.current_id()
-            if account_id:
-                self._manual_last_refresh_at[account_id] = time.time()
-            warmup_driver = self.driver_manager.setup_driver(
-                headless=True, background=True
-            )
+            warmup_driver = driver_manager.setup_driver(headless=True, background=True)
             try:
                 # Reuse the warmup driver — already open and bound to this
                 # account's logged-in profile — to refresh the real points
                 # balance on every launch, so the GUI always opens on an
                 # up-to-date total (no extra browser, no UI blocking).
                 self._refresh_balance_on_launch(warmup_driver)
-                if (
-                    account_id
-                    and self.daily_set is not None
-                    and self.account_manager.current_id() == account_id
-                ):
+                if account_id:
                     try:
-                        live = self.daily_set.collect_for_you(warmup_driver)
-                        self.daily_set.for_you_tasks = list(live or [])
-                        if self.account_meta is not None:
-                            self.account_meta.set_live_manual_tasks(
-                                self.daily_set.for_you_tasks
+                        if (
+                            self._collect_manual_quests(
+                                warmup_driver, account_id, driver_manager
                             )
-                        self._manual_last_refresh_at[account_id] = time.time()
-                    except Exception:
-                        pass
+                            is not None
+                        ):
+                            self._manual_last_refresh_at[account_id] = time.time()
+                    except Exception as exc:
+                        self._safe_log(
+                            f"[WARNING] Automatic quest detection failed: {exc}"
+                        )
             finally:
                 try:
                     warmup_driver.quit()
                 except Exception:
                     pass
-                self.driver_manager.close_running_edge()
+                driver_manager.close_running_edge()
                 time.sleep(0.5)
         except Exception as e:
             self.log(f"[ERROR] Error loading WebDriver ({CURRENT_VERSION}): {e}")
             try:
-                self.driver_manager.close_running_edge()
+                driver_manager.close_running_edge()
             except Exception:
                 pass
         finally:
@@ -3312,7 +3307,33 @@ class AutoRewarderAPI:
         ).start()
         return data
 
+    def _collect_manual_quests(self, driver, account_id, driver_manager):
+        """Save one Rewards snapshot while its account context is still active."""
+        daily_set = self.daily_set
+        account_meta = self.account_meta
+        if (
+            daily_set is None
+            or account_meta is None
+            or self.account_manager.current_id() != account_id
+            or self.driver_manager is not driver_manager
+        ):
+            return None
+
+        tasks = list(daily_set.collect_for_you(driver) or [])
+        if (
+            self.account_manager.current_id() != account_id
+            or self.daily_set is not daily_set
+            or self.account_meta is not account_meta
+            or self.driver_manager is not driver_manager
+        ):
+            return None
+
+        account_meta.set_live_manual_tasks(tasks)
+        daily_set.for_you_tasks = tasks
+        return tasks
+
     def _refresh_manual_tasks_worker(self, account_id):
+        driver_manager = self.driver_manager
         driver = None
         balance_claimed = False
         try:
@@ -3323,16 +3344,17 @@ class AutoRewarderAPI:
             if not self._balance_lock.acquire(blocking=False):
                 return
             balance_claimed = True
-            driver = self.driver_manager.setup_driver(headless=True, background=True)
-            live = self.daily_set.collect_for_you(driver)
-            if self.account_manager.current_id() != account_id:
+            if (
+                self.account_manager.current_id() != account_id
+                or self.driver_manager is not driver_manager
+            ):
                 return
-            self.daily_set.for_you_tasks = list(live or [])
-            if self.account_meta is not None:
-                self.account_meta.set_live_manual_tasks(self.daily_set.for_you_tasks)
-            self._safe_log(
-                f"For you: {len(self.daily_set.for_you_tasks)} quest(s) detected automatically."
-            )
+            driver = driver_manager.setup_driver(headless=True, background=True)
+            tasks = self._collect_manual_quests(driver, account_id, driver_manager)
+            if tasks is not None:
+                self._safe_log(
+                    f"For you: {len(tasks)} quest(s) detected automatically."
+                )
         except Exception as e:
             self._safe_log(f"[WARNING] Automatic quest detection failed: {e}")
         finally:
@@ -3342,7 +3364,7 @@ class AutoRewarderAPI:
                 except Exception:
                     pass
                 try:
-                    self.driver_manager.close_running_edge(settle=False)
+                    driver_manager.close_running_edge(settle=False)
                 except Exception:
                     pass
             if balance_claimed:

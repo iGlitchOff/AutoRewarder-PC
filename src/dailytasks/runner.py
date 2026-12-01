@@ -653,6 +653,13 @@ class DailySet:
 
         return self._perform_legacy(driver, human, stop_event=stop_event)
 
+    def collect_for_you(self, driver):
+        """Read open /earn quests independently of the Daily Set variant."""
+        from .new_dashboard import NewDashboardDailySet
+
+        handler = self._new_handler or NewDashboardDailySet(logger=self.logger)
+        return handler.collect_for_you(driver)
+
     def read_visual_search_progress(self, driver):
         """
         Re-read the new dashboard's "visual search streak" progress.
