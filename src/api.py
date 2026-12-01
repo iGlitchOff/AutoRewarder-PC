@@ -11,9 +11,11 @@ import ctypes
 import platform
 import shutil
 import subprocess
+import tempfile
 import threading
 import webbrowser
 from datetime import datetime
+from pathlib import Path
 
 # `webview` (pywebview) is imported lazily inside `open_history_window` — the
 # only method that needs it — so AutoRewarder_CLI.py can import
@@ -37,12 +39,12 @@ from .config import (
 from .utils import (
     download_release_asset,
     extract_release_package,
-    find_release_file,
     github_latest_release,
-    is_portable_install,
     release_is_newer,
     wait_or_stop,
 )
+from .windows_update import UPDATER_NAME, package_directory
+from .update_window import create_update_window
 from .accounts import (
     AccountManager,
     AccountMetaManager,
@@ -134,6 +136,8 @@ class AutoRewarderAPI:
         self._update_window = None
         self._update_window_close_allowed = False
         self._pending_update = None
+        self._update_launch_lock = threading.Lock()
+        self._update_launched = False
         self._driver_loader_thread_started = False
         self._update_check_started = False
         # Single-instance secondary windows: reused (and reloaded) instead of
@@ -803,136 +807,23 @@ class AutoRewarderAPI:
             return False
 
     def download_and_install_update(self, url, asset_name):
-        """Download and apply the matching normal or portable PC package."""
-        if platform.system() != "Windows":
-            return {
-                "ok": False,
-                "error": "La actualización integrada solo está disponible en Windows.",
-            }
-        try:
-            self._report_update_progress("downloading", 0)
-            package = download_release_asset(
-                url,
-                asset_name,
-                logger=self.log,
-                progress=lambda done, total: self._report_update_progress(
-                    "downloading", (done / total) if total else None
-                ),
+        """Support desktop windows still calling the earlier download entry point."""
+        return self.open_update_window(url, asset_name)
+
+    def _launch_windows_updater(self, source, url, asset_name, package=""):
+        with self._update_launch_lock:
+            if self._update_launched:
+                return {"ok": True, "external": True}
+
+            staged_dir = (
+                Path(os.environ.get("LOCALAPPDATA") or APP_DIR)
+                / "AutoRewarder"
+                / "Updater"
+                / CURRENT_VERSION
             )
-            self._report_update_progress("installing", 0.15)
-            root = extract_release_package(package)
-            self._report_update_progress("installing", 0.35)
-            target_dir = os.path.dirname(sys.executable)
-            target_name = os.path.basename(sys.executable)
-            if is_portable_install():
-                source = find_release_file(root, "AutoRewarder-Portable.exe")
-                if not source:
-                    raise ValueError(
-                        "El paquete portable no contiene AutoRewarder-Portable.exe."
-                    )
-                script = os.path.join(root, "apply-portable-update.cmd")
-                with open(script, "w", encoding="utf-8") as output:
-                    output.write(
-                        "@echo off\n"
-                        "timeout /t 2 /nobreak >nul\n"
-                        f'robocopy "{os.path.dirname(source)}" "{target_dir}" /E /PURGE /NFL /NDL /NJH /NJS /NC /NS /XD config >nul\n'
-                        f'start "" "{os.path.join(target_dir, target_name)}"\n'
-                        f'rmdir /s /q "{root}"\n'
-                        'del "%~f0"\n'
-                    )
-                self._report_update_progress("replacing", 0.65)
-                self._launch_hidden_helper(script, root)
-            else:
-                installer = find_release_file(root, "AutoRewarder-Setup.exe")
-                if installer:
-                    subprocess.Popen(
-                        [
-                            installer,
-                            "/VERYSILENT",
-                            "/SUPPRESSMSGBOXES",
-                            "/NORESTART",
-                            "/CLOSEAPPLICATIONS",
-                            "/RESTARTAPPLICATIONS",
-                        ],
-                        cwd=os.path.dirname(installer),
-                        close_fds=True,
-                    )
-                else:
-                    source = find_release_file(root, "AutoRewarder.exe")
-                    if not source:
-                        raise ValueError(
-                            "El paquete normal no contiene un instalador válido."
-                        )
-                    script = os.path.join(root, "apply-normal-update.cmd")
-                    with open(script, "w", encoding="utf-8") as output:
-                        output.write(
-                            "@echo off\n"
-                            "timeout /t 2 /nobreak >nul\n"
-                            f'robocopy "{os.path.dirname(source)}" "{target_dir}" /E /PURGE /NFL /NDL /NJH /NJS /NC /NS >nul\n'
-                            f'start "" "{os.path.join(target_dir, target_name)}"\n'
-                            f'rmdir /s /q "{root}"\n'
-                            'del "%~f0"\n'
-                        )
-                    self._report_update_progress("replacing", 0.65)
-                    self._launch_elevated_helper(script, root)
-            self._report_update_progress("cleaning", 0.85)
-        except Exception as exc:
-            self.log(f"[ERROR] Could not download the update: {exc}")
-            return {"ok": False, "error": str(exc)}
-
-        def _exit_for_update():
-            try:
-                self.shutdown()
-            except Exception:
-                pass
-            self._update_window_close_allowed = True
-            try:
-                if self._webview_window:
-                    self._webview_window.destroy()
-            except Exception:
-                pass
-            try:
-                if self._update_window:
-                    self._update_window.destroy()
-            except Exception:
-                pass
-            self._report_update_progress("finished", 1.0)
-            time.sleep(0.8)
-            os._exit(0)
-
-        threading.Thread(target=_exit_for_update, daemon=True).start()
-        return {"ok": True, "restarting": True}
-
-    def open_update_window(self, url, asset_name):
-        """Launch the external updater, then close this process cleanly.
-
-        The updater is a separate executable so it can replace this program's
-        files after the main process has exited. Older installations may not
-        contain that helper yet; they keep the previous in-process fallback
-        until the first external update installs it.
-        """
-        install_helper = os.path.join(
-            os.path.dirname(sys.executable), "AutoRewarder-Updater.exe"
-        )
-        if os.path.isfile(install_helper):
-            helper = install_helper
-            helper_cwd = os.path.dirname(install_helper)
-            # Keep the running updater outside the app folder so the next
-            # version can replace all installed files, including this helper.
-            if sys.platform == "win32":
-                user_local = os.environ.get("LOCALAPPDATA") or APP_DIR
-                staged_dir = os.path.join(user_local, "AutoRewarder", "Updater")
-                try:
-                    os.makedirs(staged_dir, exist_ok=True)
-                    staged_helper = os.path.join(staged_dir, "AutoRewarder-Updater.exe")
-                    shutil.copy2(install_helper, staged_helper)
-                    helper = staged_helper
-                    helper_cwd = staged_dir
-                except OSError as exc:
-                    self.log(
-                        f"[WARNING] Could not stage the updater outside the app folder: {exc}"
-                    )
-            language = self.ui_locale()
+            staged_dir.mkdir(parents=True, exist_ok=True)
+            helper = staged_dir / UPDATER_NAME
+            shutil.copy2(source, helper)
             args = [
                 "--url",
                 str(url or ""),
@@ -941,35 +832,37 @@ class AutoRewarderAPI:
                 "--parent-pid",
                 str(os.getpid()),
                 "--language",
-                language,
+                self.ui_locale(),
                 "--target",
                 sys.executable,
             ]
+            if package:
+                args.extend(["--package", package])
+
             target_dir = os.path.dirname(sys.executable)
-            needs_elevation = False
             try:
-                test_file = os.path.join(target_dir, ".write_test")
-                with open(test_file, "w") as f:
-                    f.write("test")
-                os.remove(test_file)
+                with tempfile.NamedTemporaryFile(dir=target_dir):
+                    pass
             except PermissionError:
-                needs_elevation = True
-            except Exception:
-                pass
-
-            if needs_elevation:
-                import ctypes
-
-                params = " ".join(f'"{a}"' for a in args)
-                ctypes.windll.shell32.ShellExecuteW(
-                    None, "runas", helper, params, helper_cwd, 1
+                shell_execute = ctypes.windll.shell32.ShellExecuteW
+                shell_execute.restype = ctypes.c_void_p
+                result = shell_execute(
+                    None,
+                    "runas",
+                    str(helper),
+                    subprocess.list2cmdline(args),
+                    str(staged_dir),
+                    1,
                 )
+                if not result or result <= 32:
+                    return {
+                        "ok": False,
+                        "error": "Windows did not start the elevated updater.",
+                    }
             else:
-                subprocess.Popen(
-                    [helper] + args,
-                    cwd=helper_cwd,
-                    close_fds=True,
-                )
+                subprocess.Popen([str(helper), *args], cwd=staged_dir, close_fds=True)
+
+            self._update_launched = True
             threading.Thread(
                 target=self._close_for_external_update,
                 daemon=True,
@@ -977,33 +870,34 @@ class AutoRewarderAPI:
             ).start()
             return {"ok": True, "external": True}
 
-        # Compatibility path for v4.3.60 and older installations.
+    def open_update_window(self, url, asset_name):
+        """Start the helper, or download it from the selected package if missing."""
+        if sys.platform != "win32" or not getattr(sys, "frozen", False):
+            return {
+                "ok": False,
+                "error": "This update requires the packaged Windows app.",
+            }
+        helper = Path(sys.executable).parent / UPDATER_NAME
+        if helper.is_file():
+            try:
+                return self._launch_windows_updater(helper, url, asset_name)
+            except OSError as exc:
+                self.log(f"[ERROR] Could not launch Windows updater: {exc}")
+                return {"ok": False, "error": str(exc)}
+
         import webview
 
+        if self._update_window is not None and self._update_window in webview.windows:
+            self._update_window.show()
+            return {"ok": True}
         self._pending_update = {
             "url": str(url or ""),
             "asset_name": str(asset_name or ""),
         }
-        if self._update_window is not None and self._update_window in webview.windows:
-            self._update_window.show()
-            return {"ok": True}
         if self._webview_window is not None:
             self._webview_window.hide()
         self._update_window_close_allowed = False
-        self._update_window = webview.create_window(
-            title="",
-            url=os.path.join(GUI_DIR, "updater.html"),
-            js_api=self,
-            width=440,
-            height=365,
-            resizable=False,
-            frameless=True,
-            easy_drag=False,
-            on_top=True,
-            shadow=False,
-            transparent=False,
-            background_color="#0b0d12",
-        )
+        self._update_window = create_update_window(webview, self)
         try:
             self._update_window.events.closing += self._block_update_window_close
         except Exception:
@@ -1030,7 +924,34 @@ class AutoRewarderAPI:
         pending = self._pending_update or {}
         if not pending.get("url") or not pending.get("asset_name"):
             return {"ok": False, "error": "No update package selected."}
-        return self.download_and_install_update(pending["url"], pending["asset_name"])
+        package = ""
+        root = ""
+        handed_off = False
+        try:
+            self._report_update_progress("downloading", 0)
+            package = download_release_asset(
+                pending["url"],
+                pending["asset_name"],
+                progress=lambda done, total: self._report_update_progress(
+                    "downloading", done / total if total else None
+                ),
+            )
+            self._report_update_progress("installing", 0)
+            root = extract_release_package(package)
+            source, _ = package_directory(root, Path(sys.executable))
+            result = self._launch_windows_updater(
+                source / UPDATER_NAME, pending["url"], pending["asset_name"], package
+            )
+            handed_off = bool(result.get("ok"))
+            return result
+        except Exception as exc:
+            self.log(f"[ERROR] Could not prepare Windows update: {exc}")
+            return {"ok": False, "error": str(exc)}
+        finally:
+            if root:
+                shutil.rmtree(root, ignore_errors=True)
+            if package and not handed_off:
+                shutil.rmtree(Path(package).parent, ignore_errors=True)
 
     def restore_after_update_error(self):
         """Return to the main UI if the update cannot be applied."""
@@ -1064,32 +985,6 @@ class AutoRewarderAPI:
             )
         except Exception:
             pass
-
-    @staticmethod
-    def _hidden_startupinfo():
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startupinfo.wShowWindow = 0
-        return startupinfo
-
-    def _launch_hidden_helper(self, script, cwd):
-        subprocess.Popen(
-            ["cmd.exe", "/d", "/c", script],
-            cwd=cwd,
-            startupinfo=self._hidden_startupinfo(),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            close_fds=True,
-        )
-
-    def _launch_elevated_helper(self, script, cwd):
-        params = f'/d /c "{script}"'
-        result = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", "cmd.exe", params, cwd, 0
-        )
-        if result <= 32:
-            raise OSError(
-                "Windows no pudo iniciar el proceso de actualización elevado."
-            )
 
     def load_driver_in_background(self):
         """Warmup the WebDriver download, only if an account is selected."""

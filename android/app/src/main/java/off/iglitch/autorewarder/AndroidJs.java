@@ -46,6 +46,7 @@ public class AndroidJs {
     private final SharedPreferences prefs;
     private final ExecutorService io = Executors.newFixedThreadPool(4);
     private volatile boolean discovering = false;
+    private final AtomicBoolean updateDownloading = new AtomicBoolean(false);
     private final AtomicBoolean downloadCancel = new AtomicBoolean(false);
 
     public AndroidJs(MainActivity activity, WebView webView) {
@@ -225,11 +226,13 @@ public class AndroidJs {
             activity.onUpdateFailed("La URL del APK no es HTTPS ni la LAN del PC.");
             return;
         }
+        if (!updateDownloading.compareAndSet(false, true)) return;
         downloadCancel.set(false);
         final String wantDigest = digest == null ? "" : digest.trim();
         io.execute(() -> {
             File dir = new File(activity.getFilesDir(), "updates");
             if (!dir.exists() && !dir.mkdirs()) {
+                updateDownloading.set(false);
                 activity.onUpdateFailed("No se pudo crear la carpeta de actualización.");
                 return;
             }
@@ -290,7 +293,7 @@ public class AndroidJs {
                     }
                     if (!cancelled) out.getFD().sync();
                 }
-                if (cancelled) {
+                if (cancelled || downloadCancel.get()) {
                     //noinspection ResultOfMethodCallIgnored
                     apk.delete();
                     activity.onUpdateFailed("Descarga cancelada.");
@@ -321,6 +324,11 @@ public class AndroidJs {
                     activity.onUpdateFailed(why);
                     return;
                 }
+                if (downloadCancel.get()) {
+                    apk.delete();
+                    activity.onUpdateFailed("Descarga cancelada.");
+                    return;
+                }
                 activity.onUpdateProgress(100);
                 activity.installApk(apk);
             } catch (Exception e) {
@@ -330,6 +338,7 @@ public class AndroidJs {
                 activity.onUpdateFailed("Descarga falló: " + msg);
             } finally {
                 if (conn != null) conn.disconnect();
+                updateDownloading.set(false);
             }
         });
     }

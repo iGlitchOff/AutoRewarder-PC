@@ -2,8 +2,8 @@
 
 AutoRewarder PC es la aplicación de Windows que centraliza las búsquedas y tareas de Microsoft Rewards desde una interfaz gráfica. También puede coordinarse con la aplicación móvil para enviar comandos, consultar el estado del teléfono y ejecutar las búsquedas móviles disponibles.
 
-> Versión documentada: **4.4.0**<br>
-> Repositorio de esta distribución: [iGlitchOn/AutoRewarder-PC](https://github.com/iGlitchOn/AutoRewarder-PC)
+> Versión documentada: **4.5.2**<br>
+> Repositorio de esta distribución: [iGlitchOff/AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC)
 
 ## Qué hace
 
@@ -27,10 +27,10 @@ AutoRewarder no crea puntos ni modifica el saldo directamente. Abre los servicio
 
 La versión recomendada se descarga desde la sección de releases:
 
-1. Abre [Releases de AutoRewarder PC](https://github.com/iGlitchOn/AutoRewarder-PC/releases).
+1. Abre [Releases de AutoRewarder PC](https://github.com/iGlitchOff/AutoRewarder-PC/releases).
 2. Entra en la versión que quieras instalar.
-3. Descarga `AutoRewarder-Windows-X.Y.Z.zip` para la versión portable o el instalador disponible en esa release.
-4. Comprueba que el archivo pertenece al repositorio `iGlitchOn/AutoRewarder-PC`.
+3. Descarga `AutoRewarder.Windows.Portable.vX.Y.Z.zip` para la versión portable o `AutoRewarder.Windows.vX.Y.Z.zip` para la versión normal.
+4. Comprueba que el archivo pertenece al repositorio `iGlitchOff/AutoRewarder-PC`.
 5. Si Windows o el antivirus muestran una advertencia, revisa el origen y la suma SHA-256 publicada antes de continuar.
 
 No descargues ejecutables desde enlaces de terceros ni sustituyas archivos dentro de `C:\Program Files\AutoRewarder` sin guardar antes una copia de seguridad.
@@ -42,7 +42,7 @@ La versión portable no necesita un instalador tradicional. El programa se ejecu
 1. Descarga el ZIP de la release.
 2. Crea una carpeta propia, por ejemplo `C:\Apps\AutoRewarder`.
 3. Extrae todo el contenido del ZIP en esa carpeta.
-4. Ejecuta `AutoRewarder.exe`.
+4. Ejecuta `AutoRewarder-Portable.exe`.
 5. Si Windows muestra SmartScreen, verifica que descargaste la release oficial antes de elegir **Más información** y continuar.
 
 La configuración no se guarda necesariamente dentro del ZIP. En Windows se guarda normalmente en:
@@ -51,7 +51,17 @@ La configuración no se guarda necesariamente dentro del ZIP. En Windows se guar
 C:\Users\<usuario>\AppData\Local\AutoRewarder
 ```
 
-Por eso puedes actualizar el programa portable sin borrar las cuentas ni el historial, siempre que no elimines esa carpeta de configuración.
+Si junto al ejecutable ya existe una carpeta `config`, esa instalación guarda ahí sus datos. Conserva ese directorio y el de AppData para mantener cuentas, perfiles e historial.
+
+## Recuperación manual del actualizador
+
+1. Cierra AutoRewarder y el helper, incluido su icono en la bandeja.
+2. Guarda una copia de `%LOCALAPPDATA%\AutoRewarder` y, si existe, de la carpeta `config` junto al ejecutable.
+3. Descarga el ZIP oficial y extráelo en una carpeta temporal. En el ZIP normal de `4.5.2`, usa la carpeta `AutoRewarder` para la instalación normal. El ZIP portable trae sus ejecutables en la raíz.
+4. En la carpeta de instalación original, mueve fuera el ejecutable actual y `AutoRewarder-Updater.exe`. En la edición normal, mueve también `_internal` completo. Si Windows impide mover un archivo, cierra el proceso que lo usa o reinicia Windows antes de continuar.
+5. Copia a la carpeta de instalación el ejecutable de tu edición, `AutoRewarder-Updater.exe` y, en la normal, `_internal`. Abre el ejecutable de la misma edición. Si necesitas volver a la versión anterior, cierra AutoRewarder, retira esos archivos nuevos y devuelve sus equivalentes guardados.
+
+Si se interrumpió una actualización de `4.5.2`, el helper intenta recuperar sus archivos al reintentar. Si te pide recuperar una copia de `.autorewarder-update\backup`, cierra la aplicación y el helper, haz una copia de esa carpeta y devuelve los archivos respaldados a la raíz de la instalación. Usa el ZIP oficial si falta alguno de los archivos del programa.
 
 ## Instalación con instalador
 
@@ -144,8 +154,8 @@ Al desvincular el teléfono, la cuenta de PC debe seguir disponible para ejecuta
 
 AutoRewarder comprueba las releases de los dos repositorios:
 
-- [AutoRewarder-PC](https://github.com/iGlitchOn/AutoRewarder-PC/releases)
-- [AutoRewarder-Mobile](https://github.com/iGlitchOn/AutoRewarder-Mobile/releases)
+- [AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC/releases)
+- [AutoRewarder-Mobile](https://github.com/iGlitchOff/AutoRewarder-Mobile/releases)
 
 Cuando encuentra una release propia más reciente, muestra la opción de descargarla. Las releases del repositorio original se notifican como referencia y no se integran automáticamente en esta distribución.
 
@@ -157,7 +167,7 @@ Antes de actualizar:
 4. Descarga la release desde GitHub.
 5. Sustituye solo los archivos del programa, no la carpeta de configuración.
 
-Las versiones usan el formato `4.4.x`. El tag y el nombre de release deben coincidir, por ejemplo `v4.4.0` y `4.4.0`.
+El tag sigue el formato `v4.X.Y`. Cuando cambia la base de upstream a `4.X`, la primera versión del fork sobre esa base usa `4.X.1`.
 
 ## Configuración y datos
 
@@ -266,4 +276,4 @@ Incluye:
 4. Paso exacto que produjo el problema.
 5. Mensaje del registro y capturas sin datos privados.
 
-Reporta los problemas en [Issues de AutoRewarder-PC](https://github.com/iGlitchOn/AutoRewarder-PC/issues).
+Reporta los problemas en [Issues de AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC/issues).

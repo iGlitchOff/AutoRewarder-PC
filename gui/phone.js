@@ -1,4 +1,4 @@
-/* AutoRewarder phone companion — LAN or remote HTTPS tunnel (v4.4.9). */
+/* AutoRewarder phone companion — LAN or remote HTTPS tunnel (v4.4.10). */
 function native() {
   try { return window.Android || null; } catch (e) { return null; }
 }
@@ -1075,7 +1075,7 @@ function applyMarket(market) {
 function showAppVersion() {
   const el = document.getElementById("app_version");
   if (!el) return;
-  let ver = "4.4.9";
+  let ver = "4.4.10";
   try {
     const n = native();
     if (n && n.appVersionName) ver = String(n.appVersionName() || ver);
@@ -1474,13 +1474,15 @@ function setUpdateBanner(msg, warn, showProgress, pct) {
 }
 
 function cancelPhoneUpdate() {
-  state.phoneUpdateDownloading = false;
-  state.pendingPhoneUpdate = null;
+  const cancelBtn = document.getElementById("update_cancel_btn");
+  if (cancelBtn) cancelBtn.hidden = true;
   try {
     const n = native();
     if (n && n.cancelDownloadUpdate) n.cancelDownloadUpdate();
-  } catch (e) {}
-  setUpdateBanner("");
+    else window.onUpdateFailed(t("updates.github"));
+  } catch (e) {
+    window.onUpdateFailed(t("updates.github"));
+  }
 }
 
 function startAutomaticPhoneUpdate(update) {
@@ -1536,10 +1538,10 @@ async function _pcPhoneUpdate() {
     try {
       const text = await sendHttp("GET", urls[i] + "/update", null, state.token, 2500);
       const data = JSON.parse(text || "{}");
-      if (!data || data.ok === false) continue;
+      if (!data || !data.ok || !data.apk || !(Number(data.size) > 0)) continue;
       const name = String(data.versionName || data.versionCode || "");
       if (!name) continue;
-      const apk = String(data.apk || "/update/apk");
+      const apk = String(data.apk);
       const path = apk.indexOf("http") === 0 ? apk : (urls[i] + (apk.charAt(0) === "/" ? apk : "/" + apk));
       return {
         repo: "pc",
@@ -1568,7 +1570,7 @@ async function _githubPhoneRelease(repo) {
     if (!data || !data.tag_name) return { error: "no_tag", repo: repo };
     const assets = Array.isArray(data.assets) ? data.assets : [];
     const apk = assets.find(function (item) {
-      return String(item.name || "").toLowerCase().endsWith(".apk");
+      return String(item.name || "").toLowerCase() === "autorewarder.apk";
     });
     return {
       repo: repo,
@@ -1585,9 +1587,8 @@ async function _githubPhoneRelease(repo) {
 
 async function checkPhoneUpdate(manual) {
   if (state.phoneUpdateDownloading) return;
-  if (state.phoneUpdateCheckRunning && !manual) return;
+  if (state.phoneUpdateCheckRunning) return;
   state.phoneUpdateCheckRunning = true;
-  const watchdog = setTimeout(function () { state.phoneUpdateCheckRunning = false; }, 25000);
   const button = document.getElementById("updates_btn");
   if (manual && button) {
     button.disabled = true;
@@ -1596,7 +1597,7 @@ async function checkPhoneUpdate(manual) {
   }
   const n = native();
   try {
-    const mine = n && n.appVersionName ? String(n.appVersionName() || "4.4.9") : "4.4.9";
+    const mine = n && n.appVersionName ? String(n.appVersionName() || "4.4.10") : "4.4.10";
     const mineCode = n && n.appVersionCode ? Number(n.appVersionCode() || 0) : 0;
     const newerThanMine = function (update) {
       if (!update) return false;
@@ -1605,7 +1606,7 @@ async function checkPhoneUpdate(manual) {
       return !!(update.tag && _phoneReleaseNewer(update.tag, mine));
     };
     const results = await Promise.all([
-      _githubPhoneRelease("iGlitchOn/AutoRewarder-Mobile"),
+      _githubPhoneRelease("iGlitchOff/AutoRewarder-Mobile"),
       state.token ? _pcPhoneUpdate() : Promise.resolve(null),
     ]);
     const ghUpdate = results[0];
@@ -1616,7 +1617,7 @@ async function checkPhoneUpdate(manual) {
     } else if (pcUpdate && pcUpdate.tag && newerThanMine(pcUpdate) && pcUpdate.download_url) {
       candidate = pcUpdate;
     }
-    const customFailed = !!(ghUpdate && ghUpdate.error) && !pcUpdate;
+    const customFailed = !!(ghUpdate && (ghUpdate.error || (newerThanMine(ghUpdate) && !ghUpdate.download_url)));
     if (candidate) {
       startAutomaticPhoneUpdate(candidate);
     } else if (manual) {
@@ -1638,7 +1639,6 @@ async function checkPhoneUpdate(manual) {
       setUpdateBanner("");
     }
   } finally {
-    clearTimeout(watchdog);
     state.phoneUpdateCheckRunning = false;
     if (manual && button) { button.disabled = false; button.textContent = t("phone.updates"); }
   }

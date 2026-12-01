@@ -7,17 +7,33 @@ Flow:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
+import struct
 import sys
+import tempfile
+import threading
+import re
+import zipfile
+from functools import lru_cache
 import urllib.request
 
 from .config import APP_DIR, BASE_DIR
 
-PHONE_VERSION_CODE = 62
-PHONE_VERSION_NAME = "4.4.9"
-MOBILE_REPO = "iGlitchOn/AutoRewarder-Mobile"
+MOBILE_REPO = "iGlitchOff/AutoRewarder-Mobile"
+APK_NAME = "AutoRewarder.apk"
+_PUBLISH_LOCK = threading.RLock()
+_FETCH_LOCK = threading.Lock()
+_INVALID_APK = (
+    OSError,
+    ValueError,
+    IndexError,
+    KeyError,
+    struct.error,
+    zipfile.BadZipFile,
+)
 
 
 def updates_dir():
@@ -27,36 +43,75 @@ def updates_dir():
 
 
 def apk_path():
-    return os.path.join(updates_dir(), "AutoRewarder.apk")
+    return os.path.join(updates_dir(), APK_NAME)
 
 
-def manifest_path():
-    return os.path.join(updates_dir(), "manifest.json")
+@lru_cache(maxsize=8)
+def _apk_info(path, size, modified):
+    """Read the version from the compiled AndroidManifest.xml in this exact APK."""
+    with zipfile.ZipFile(path) as apk:
+        if apk.testzip() is not None:
+            raise ValueError("Corrupt APK contents")
+        data = apk.read("AndroidManifest.xml")
+    strings = []
+    offset = 8
+    while offset + 8 <= len(data):
+        kind, header, length = struct.unpack_from("<HHI", data, offset)
+        if length < header or header < 8 or offset + length > len(data):
+            raise ValueError("Invalid Android manifest chunk")
+        if kind == 1:
+            count, _, flags, start = struct.unpack_from("<4I", data, offset + 8)
+            for index in range(count):
+                relative = struct.unpack_from("<I", data, offset + header + index * 4)[
+                    0
+                ]
+                pos = offset + start + relative
+                if flags & 0x100:
+                    pos += 2 if data[pos] & 128 else 1
+                    pos += 2 if data[pos] & 128 else 1
+                    end = data.index(0, pos)
+                    strings.append(data[pos:end].decode("utf8", "replace"))
+                else:
+                    n = struct.unpack_from("<H", data, pos)[0]
+                    pos += 2
+                    if n & 0x8000:
+                        n = ((n & 0x7FFF) << 16) | struct.unpack_from("<H", data, pos)[
+                            0
+                        ]
+                        pos += 2
+                    end = pos + 2 * n
+                    strings.append(data[pos:end].decode("utf-16le", "replace"))
+        elif kind == 0x102:
+            ext = offset + header
+            name, first, stride, count = struct.unpack_from("<IHHH", data, ext + 4)
+            if strings[name] != "manifest":
+                break
+            attrs = {}
+            for index in range(count):
+                pos = ext + first + stride * index
+                key, _, _, _, typ, value = struct.unpack_from("<IIHBBI", data, pos + 4)
+                attrs[strings[key]] = strings[value] if typ == 3 else value
+            if attrs.get("package") != "off.iglitch.autorewarder":
+                raise ValueError("Unexpected APK package")
+            code = int(attrs["versionCode"])
+            name = str(attrs["versionName"])
+            if code <= 0 or not re.fullmatch(r"\d+\.\d+\.\d+", name):
+                raise ValueError("Invalid APK version")
+            with open(path, "rb") as fh:
+                digest = hashlib.file_digest(fh, "sha256").hexdigest()
+            return {
+                "versionCode": code,
+                "versionName": name,
+                "size": size,
+                "digest": "sha256:" + digest,
+            }
+        offset += length
+    raise ValueError("APK version metadata missing")
 
 
-def read_manifest():
-    path = manifest_path()
-    if not os.path.isfile(path):
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def write_manifest(extra=None):
-    data = {
-        "versionCode": PHONE_VERSION_CODE,
-        "versionName": PHONE_VERSION_NAME,
-        "size": os.path.getsize(apk_path()) if os.path.isfile(apk_path()) else 0,
-    }
-    if extra:
-        data.update(extra)
-    with open(manifest_path(), "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
-    return data
+def _info(path):
+    stat = os.stat(path)
+    return _apk_info(path, stat.st_size, stat.st_mtime_ns)
 
 
 def _candidates():
@@ -65,7 +120,7 @@ def _candidates():
         exe_dir = os.path.dirname(sys.executable)
     desktop = os.path.join(os.path.expanduser("~"), "Desktop", "AutoRewarder.apk")
     return [
-        os.path.join(updates_dir(), "AutoRewarder.apk"),
+        os.path.join(updates_dir(), APK_NAME),
         os.path.join(exe_dir, "AutoRewarder.apk") if exe_dir else "",
         desktop,
         os.path.join(
@@ -81,158 +136,153 @@ def _candidates():
     ]
 
 
-def publish_local():
-    """Copy the newest local APK into APP_DIR/updates for the phone to download."""
-    dest = apk_path()
-    best = None
-    best_mtime = -1.0
-    for path in _candidates():
-        if not path or not os.path.isfile(path):
-            continue
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            continue
-        if mtime > best_mtime:
-            best = path
-            best_mtime = mtime
-    if not best:
-        return read_manifest()
+def _candidate_info(path):
     try:
-        if os.path.abspath(best) != os.path.abspath(dest):
-            shutil.copy2(best, dest)
-            print(f"Phone APK published from {best}")
-    except OSError as e:
-        print(f"[WARNING] Could not publish phone APK: {e}")
-        return read_manifest()
-    return write_manifest({"source": best})
+        return _info(path)
+    except _INVALID_APK:
+        return {}
+
+
+def publish_local():
+    """Promote a validated APK without changing an existing newer version."""
+    dest = apk_path()
+    with _PUBLISH_LOCK:
+        best = _candidate_info(dest)
+        for path in _candidates()[1:]:
+            if not path or not os.path.isfile(path):
+                continue
+            incoming = _candidate_info(path)
+            if incoming.get("versionCode", 0) <= best.get("versionCode", 0):
+                continue
+            temp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=updates_dir(), delete=False
+                ) as tmp:
+                    temp_path = tmp.name
+                    with open(path, "rb") as source:
+                        shutil.copyfileobj(source, tmp)
+                copied = _info(temp_path)
+                if copied == incoming:
+                    os.replace(temp_path, dest)
+                    best = copied
+            except _INVALID_APK:
+                continue
+            finally:
+                if temp_path:
+                    try:
+                        os.unlink(temp_path)
+                    except FileNotFoundError:
+                        pass
+        return best
 
 
 def fetch_github():
-    """If a GitHub release has an .apk, pull it onto this PC (then the phone gets it from us)."""
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
-    repo = os.environ.get("AR_MOBILE_GITHUB_REPO") or MOBILE_REPO
-    url = f"https://api.github.com/repos/{repo}/releases/latest"
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "AutoRewarder", "Accept": "application/vnd.github+json"},
-    )
-    if token:
-        req.add_header("Authorization", "Bearer " + token)
+    """Download the published asset before updating the file served by the bridge."""
+    if not _FETCH_LOCK.acquire(blocking=False):
+        return None
+    temp_path = None
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except Exception as e:
-        print(f"[INFO] GitHub phone APK skip: {e}")
-        return None
-    assets = data.get("assets") if isinstance(data, dict) else None
-    if not isinstance(assets, list):
-        return None
-    apk = None
-    for asset in assets:
-        name = str(asset.get("name") or "").lower()
-        if name.endswith(".apk"):
-            apk = asset
-            break
-    if not apk or not apk.get("browser_download_url"):
-        return None
-    dest = apk_path()
-    try:
-        req2 = urllib.request.Request(
-            apk["browser_download_url"],
-            headers={
-                "User-Agent": "AutoRewarder",
-                "Accept": "application/octet-stream",
-            },
-        )
-        if token:
-            req2.add_header("Authorization", "Bearer " + token)
-        with urllib.request.urlopen(req2, timeout=60) as resp, open(dest, "wb") as out:
-            shutil.copyfileobj(resp, out)
-        print(f"Phone APK downloaded from GitHub {repo} ({apk.get('name')})")
-        return write_manifest({"source": "github:" + repo, "tag": data.get("tag_name")})
-    except Exception as e:
-        print(f"[WARNING] GitHub APK download failed: {e}")
-        return None
-
-
-def publish():
-    info = publish_local()
-    threading_fetch = True
-    if threading_fetch:
-        import threading
-
-        threading.Thread(target=fetch_github, daemon=True, name="github-apk").start()
-    return info
-
-
-def update_payload():
-    info = read_manifest()
-    if not os.path.isfile(apk_path()):
-        info = publish_local()
-    return {
-        "ok": True,
-        "versionCode": int(info.get("versionCode") or PHONE_VERSION_CODE),
-        "versionName": str(info.get("versionName") or PHONE_VERSION_NAME),
-        "size": int(info.get("size") or 0),
-        "apk": "/update/apk",
-    }
-
-
-_CACHED_APK_URL = ""
-_CACHED_APK_TS = 0.0
-_FETCHING_APK_URL = False
-
-
-def _refresh_latest_apk_url():
-    global _CACHED_APK_URL, _CACHED_APK_TS, _FETCHING_APK_URL
-    import time
-
-    try:
+        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
         repo = os.environ.get("AR_MOBILE_GITHUB_REPO") or MOBILE_REPO
-        url = f"https://api.github.com/repos/{repo}/releases/latest"
         req = urllib.request.Request(
-            url,
+            f"https://api.github.com/repos/{repo}/releases/latest",
             headers={
                 "User-Agent": "AutoRewarder",
                 "Accept": "application/vnd.github+json",
             },
         )
-        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
         if token:
             req.add_header("Authorization", "Bearer " + token)
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        assets = data.get("assets") if isinstance(data, dict) else None
-        if isinstance(assets, list):
-            for asset in assets:
-                name = str(asset.get("name") or "").lower()
-                dl = str(asset.get("browser_download_url") or "")
-                if name.endswith(".apk") and dl:
-                    _CACHED_APK_URL = dl
-                    _CACHED_APK_TS = time.time()
-                    return
-    except Exception:
-        pass
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.load(resp)
+        asset = next(
+            (
+                item
+                for item in data.get("assets", [])
+                if item.get("name") == APK_NAME and item.get("browser_download_url")
+            ),
+            None,
+        )
+        if not asset:
+            return None
+
+        with _PUBLISH_LOCK:
+            existing = publish_local()
+        if asset.get("digest") and existing.get("digest") == asset["digest"]:
+            return existing
+
+        req = urllib.request.Request(
+            asset["browser_download_url"], headers={"User-Agent": "AutoRewarder"}
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            with tempfile.NamedTemporaryFile(dir=updates_dir(), delete=False) as out:
+                temp_path = out.name
+                shutil.copyfileobj(resp, out)
+        info = _info(temp_path)
+        if (
+            info["size"] != asset.get("size")
+            or (asset.get("digest") and info["digest"] != asset["digest"])
+            or info["versionName"] != str(data.get("tag_name", "")).lstrip("vV")
+        ):
+            raise ValueError("Incomplete or invalid APK download")
+        with _PUBLISH_LOCK:
+            existing = publish_local()
+            if info["versionCode"] > existing.get("versionCode", 0):
+                os.replace(temp_path, apk_path())
+                return info
+            return existing
+    except (
+        OSError,
+        TypeError,
+        ValueError,
+        KeyError,
+        IndexError,
+        struct.error,
+        zipfile.BadZipFile,
+    ) as exc:
+        print(f"[WARNING] GitHub APK download failed: {exc}")
+        return None
     finally:
-        _FETCHING_APK_URL = False
+        try:
+            if temp_path:
+                os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+        finally:
+            _FETCH_LOCK.release()
 
 
-def latest_apk_download_url() -> str:
-    """Return direct download URL for the latest AutoRewarder Mobile APK."""
-    global _FETCHING_APK_URL
-    import threading
-    import time
+def publish():
+    info = publish_local()
+    threading.Thread(target=fetch_github, daemon=True, name="github-apk").start()
+    return info
 
+
+def update_payload():
+    info = publish_local()
+    if not info:
+        return {"ok": False, "error": "no_apk"}
+    digest = info["digest"].removeprefix("sha256:")
+    return {"ok": True, **info, "apk": f"/update/apk?sha256={digest}"}
+
+
+def apk_bytes(expected_digest=""):
+    """Read a consistent snapshot and release the publish lock before sending it."""
+    with _PUBLISH_LOCK:
+        info = publish_local()
+        if not info:
+            return None
+        with open(apk_path(), "rb") as source:
+            data = source.read()
+        digest = hashlib.sha256(data).hexdigest()
+        if info["digest"] != "sha256:" + digest or (
+            expected_digest and expected_digest != digest
+        ):
+            return None
+        return data
+
+
+def latest_apk_download_url():
     repo = os.environ.get("AR_MOBILE_GITHUB_REPO") or MOBILE_REPO
-    fallback = (
-        f"https://github.com/{repo}/releases/download/"
-        f"v{PHONE_VERSION_NAME}/AutoRewarder-Mobile-v{PHONE_VERSION_NAME}.apk"
-    )
-    now = time.time()
-    if (not _CACHED_APK_URL or (now - _CACHED_APK_TS) > 300) and not _FETCHING_APK_URL:
-        _FETCHING_APK_URL = True
-        threading.Thread(
-            target=_refresh_latest_apk_url, daemon=True, name="apk-url"
-        ).start()
-    return _CACHED_APK_URL or fallback
+    return f"https://github.com/{repo}/releases/latest/download/{APK_NAME}"

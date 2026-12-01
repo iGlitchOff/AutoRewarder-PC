@@ -1,7 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 import os
+import runpy
 import sys
 from PyInstaller.utils.hooks import collect_data_files, copy_metadata
+
+runpy.run_path(os.path.join(SPECPATH, "scripts", "embed_gui_bundle.py"), run_name="__main__")
 
 is_windows = sys.platform == 'win32'
 app_icon = os.path.join('assets', 'icon.ico') if is_windows else os.path.join('assets', 'icon.png')

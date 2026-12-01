@@ -8,26 +8,10 @@ import os
 import tempfile
 import sys
 import zipfile
+import shutil
+from urllib.parse import unquote, urlsplit
 
-from .config import GITHUB_VERSION, REPO
-
-
-def _github_is_newer(latest, current):
-    """
-    True when the GitHub release tag is a newer *release* than this build.
-
-    Local builds use 4.2.<time> (e.g. 4.2.9:58PM) while GitHub tags are v4.2.
-    Compare only major.minor so a custom 4.2.x build does not nag about v4.2.
-    """
-
-    def _pair(value):
-        text = str(value or "").strip().lstrip("vV")
-        match = re.match(r"(\d+)\.(\d+)", text)
-        if not match:
-            return (0, 0)
-        return (int(match.group(1)), int(match.group(2)))
-
-    return _pair(latest) > _pair(current)
+from .config import CURRENT_VERSION, REPO
 
 
 def release_is_newer(latest, current):
@@ -72,53 +56,16 @@ def github_latest_release(repo, logger=None):
         ]
         portable = is_portable_install()
         if str(repo).casefold() == REPO.casefold():
-            # Use archives for the app's Windows releases so the updater copies
-            # straight over the folder that is currently running.
-            if portable:
-                portable_assets = [
+            asset = next(
+                (
                     item
                     for item in downloadable
-                    if "portable" in str(item.get("name") or "").lower()
-                ]
-                asset = next(
-                    (
-                        item
-                        for item in portable_assets
-                        if str(item.get("name") or "").lower().endswith(".exe")
-                    ),
-                    next(
-                        (
-                            item
-                            for item in portable_assets
-                            if str(item.get("name") or "").lower().endswith(".zip")
-                        ),
-                        None,
-                    ),
-                )
-            else:
-                asset = next(
-                    (
-                        item
-                        for item in downloadable
-                        if "windows" in str(item.get("name") or "").lower()
-                        and "portable" not in str(item.get("name") or "").lower()
-                        and str(item.get("name") or "").lower().endswith(".zip")
-                    ),
-                    None,
-                )
-                if asset is None:
-                    asset = next(
-                        (
-                            item
-                            for item in downloadable
-                            if "portable" not in str(item.get("name") or "").lower()
-                            and any(
-                                token in str(item.get("name") or "").lower()
-                                for token in ("setup", "installer")
-                            )
-                        ),
-                        downloadable[0] if downloadable else None,
-                    )
+                    if str(item.get("name") or "").lower().endswith(".zip")
+                    and "windows" in item["name"].lower()
+                    and ("portable" in item["name"].lower()) == portable
+                ),
+                None,
+            )
         elif portable:
             asset = next(
                 (
@@ -153,8 +100,7 @@ def github_latest_release(repo, logger=None):
             "tag": tag,
             "name": data.get("name") or tag,
             "url": data.get("html_url") or f"https://github.com/{repo}/releases/latest",
-            "download_url": (asset or {}).get("browser_download_url")
-            or data.get("html_url"),
+            "download_url": (asset or {}).get("browser_download_url") or "",
             "asset_name": (asset or {}).get("name") or "",
         }
     except Exception as exc:
@@ -166,33 +112,46 @@ def github_latest_release(repo, logger=None):
 def download_release_asset(url, asset_name, logger=None, progress=None):
     """Download a GitHub release package into a private temporary folder."""
     safe_name = os.path.basename(str(asset_name or "")).strip()
-    if not safe_name or not safe_name.lower().endswith((".exe", ".zip")):
-        raise ValueError("La release no contiene un paquete .exe o .zip compatible.")
-    if not str(url or "").startswith("https://github.com/"):
-        raise ValueError("La URL de actualización no pertenece a GitHub.")
+    if not safe_name or not safe_name.lower().endswith(".zip"):
+        raise ValueError("La release no contiene un ZIP compatible.")
+    parsed = urlsplit(str(url or ""))
+    parts = unquote(parsed.path).strip("/").split("/")
+    allowed_repos = {REPO.casefold(), "iglitchon/autorewarder-pc"}
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc.lower() != "github.com"
+        or len(parts) != 6
+        or "/".join(parts[:2]).casefold() not in allowed_repos
+        or parts[2:4] != ["releases", "download"]
+        or parts[5] != safe_name
+    ):
+        raise ValueError("La URL no corresponde a un ZIP oficial de AutoRewarder PC.")
 
     folder = tempfile.mkdtemp(prefix="AutoRewarder-update-")
     target = os.path.join(folder, safe_name)
     try:
-        response = requests.get(
+        with requests.get(
             url,
             headers={
                 "User-Agent": "AutoRewarder-App",
                 "Accept": "application/octet-stream",
+                "Accept-Encoding": "identity",
             },
             stream=True,
-            timeout=(15, 120),
-        )
-        response.raise_for_status()
-        total = int(response.headers.get("content-length") or 0)
-        downloaded = 0
-        with open(target, "wb") as output:
-            for chunk in response.iter_content(chunk_size=1024 * 1024):
-                if chunk:
-                    output.write(chunk)
-                    downloaded += len(chunk)
-                    if progress:
-                        progress(downloaded, total)
+            timeout=(15, 30),
+        ) as response:
+            response.raise_for_status()
+            total = int(response.headers.get("content-length") or 0)
+            downloaded = 0
+            with open(target, "wb") as output:
+                for chunk in response.iter_content(chunk_size=1024 * 1024):
+                    if chunk:
+                        output.write(chunk)
+                        downloaded += len(chunk)
+                        if progress:
+                            progress(downloaded, total)
+        if total and downloaded != total:
+            raise ValueError("Incomplete release download.")
         if os.path.getsize(target) < 1024 * 1024:
             raise ValueError("El instalador descargado parece incompleto.")
         return target
@@ -210,26 +169,19 @@ def is_portable_install():
     """Return whether the running frozen app stores data beside its executable."""
     if not getattr(sys, "frozen", False):
         return False
-    return os.path.isdir(os.path.join(os.path.dirname(sys.executable), "config"))
+    return os.path.basename(sys.executable).lower() == "autorewarder-portable.exe"
 
 
 def extract_release_package(package_path):
     """Extract a ZIP release and return its temporary root directory."""
-    if not package_path.lower().endswith(".zip"):
-        return os.path.dirname(package_path)
     root = tempfile.mkdtemp(prefix="AutoRewarder-release-")
-    with zipfile.ZipFile(package_path) as archive:
-        archive.extractall(root)
+    try:
+        with zipfile.ZipFile(package_path) as archive:
+            archive.extractall(root)
+    except Exception:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
     return root
-
-
-def find_release_file(root, suffix):
-    """Find the first release file with the requested suffix."""
-    for current, _dirs, files in os.walk(root):
-        for name in files:
-            if name.lower().endswith(suffix.lower()):
-                return os.path.join(current, name)
-    return ""
 
 
 def wait_or_stop(seconds, stop_event=None):
@@ -343,7 +295,7 @@ def check_for_updates(logger=None):
         if response.status_code == 200:
             latest = response.json().get("tag_name")
             if latest:
-                return _github_is_newer(latest, GITHUB_VERSION), latest
+                return release_is_newer(latest, CURRENT_VERSION), latest
         elif response.status_code == 429:
             if logger:
                 logger("[WARNING] GitHub API rate limit reached (429).")

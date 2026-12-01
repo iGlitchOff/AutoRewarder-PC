@@ -2,6 +2,8 @@
 
 import base64
 import io
+import os
+import tempfile
 import textwrap
 import zipfile
 from pathlib import Path
@@ -35,7 +37,16 @@ def main():
         ")",
         "",
     ]
-    OUTPUT.write_text("\n".join(lines), encoding="utf-8")
+    generated = "\n".join(lines).encode("utf-8")
+    if OUTPUT.is_file() and OUTPUT.read_bytes() == generated:
+        return
+    with tempfile.NamedTemporaryFile(dir=OUTPUT.parent, delete=False) as tmp:
+        temporary = Path(tmp.name)
+        tmp.write(generated)
+    try:
+        os.replace(temporary, OUTPUT)
+    finally:
+        temporary.unlink(missing_ok=True)
     file_count = sum(1 for path in GUI_DIR.rglob("*") if path.is_file())
     print(f"Embedded {file_count} GUI files into {OUTPUT}")
 

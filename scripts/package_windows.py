@@ -1,0 +1,47 @@
+"""Bundle both Windows editions, including the first upgrade from v4.5.1."""
+
+import argparse
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("version")
+    parser.add_argument("--dist", type=Path, default=Path("dist"))
+    parser.add_argument("--output", type=Path, default=Path("release-assets"))
+    args = parser.parse_args()
+
+    normal = args.dist / "AutoRewarder"
+    helper = args.dist / "AutoRewarder-Updater.exe"
+    portable = args.dist / "AutoRewarder-Portable.exe"
+    if not all(
+        file.is_file() for file in (normal / "AutoRewarder.exe", helper, portable)
+    ):
+        parser.error("Build the normal, portable, and updater specs first.")
+    if not (normal / "_internal").is_dir():
+        parser.error("The normal build is missing its runtime.")
+
+    suffix = f"v{args.version}.zip"
+    args.output.mkdir(exist_ok=True, parents=True)
+    with ZipFile(
+        args.output / f"AutoRewarder.Windows.Portable.{suffix}", "w", ZIP_DEFLATED
+    ) as archive:
+        archive.write(portable, portable.name)
+        archive.write(helper, helper.name)
+
+    with ZipFile(
+        args.output / f"AutoRewarder.Windows.{suffix}", "w", ZIP_DEFLATED
+    ) as archive:
+        for file in sorted(normal.rglob("*")):
+            if file.is_file() and file != normal / helper.name:
+                archive.write(file, Path(normal.name) / file.relative_to(normal))
+        archive.write(helper, Path(normal.name) / helper.name)
+        # The original portable could request this ZIP and copy the containing
+        # directory of the executable it finds. Keep each edition isolated.
+        archive.write(portable, Path(portable.stem) / portable.name)
+        archive.write(helper, Path(portable.stem) / helper.name)
+
+
+if __name__ == "__main__":
+    main()

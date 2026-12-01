@@ -1724,8 +1724,7 @@ class NewDashboardDailySet:
             stop_event (threading.Event, optional): When set, aborts cleanly.
 
         Returns:
-            bool: True if it's reasonable to mark today as done, False if we made
-                  no progress (so the next run can retry).
+            bool: True when all of today's original cards are verified complete.
         """
         self._log("Performing daily Rewards tasks (new dashboard)")
 
@@ -1747,14 +1746,24 @@ class NewDashboardDailySet:
             json_today = self._todays_items(self._read_items_polling(driver))
             dom_today = self._todays_items(self._read_items_dom(driver))
             todays, source = self._choose_today(json_today, dom_today)
-            if not todays:
-                diag = self._diagnostics(driver)
+            expected_count = 3
+            for _ in range(4):
+                if len({item.get("destination") for item in todays}) >= expected_count:
+                    break
+                if wait_or_stop(1, stop_event):
+                    return False
+                candidate, candidate_source = self._choose_today(
+                    self._todays_items(self._read_items(driver)),
+                    self._todays_items(self._read_items_dom(driver)),
+                )
+                if len(candidate) >= len(todays):
+                    todays, source = candidate, candidate_source
+            original_destinations = {item.get("destination") for item in todays}
+            if len(original_destinations - {None, ""}) < expected_count or len(
+                original_destinations
+            ) != len(todays):
                 self._log(
-                    "[WARNING] No daily-set activities found in the new dashboard — "
-                    f"url={diag.get('url')!r} title={diag.get('title')!r} "
-                    f"chunks={diag.get('chunks')} blobLen={diag.get('blobLen')} "
-                    f"hasDailySetItems={diag.get('hasKey')} "
-                    f"hasDailysetSection={diag.get('hasDailyset')}"
+                    f"[WARNING] Daily Set snapshot incomplete or duplicated ({len(todays)} cards)."
                 )
                 return False
 
@@ -1878,16 +1887,24 @@ class NewDashboardDailySet:
                         self._todays_items(self._read_items(driver)),
                         self._todays_items(self._read_items_dom(driver)),
                     )
-                    if len(after) >= len(todays):
+                    statuses = {
+                        item.get("destination"): bool(item.get("isCompleted"))
+                        for item in after
+                    }
+                    verified = (
+                        len(statuses) == len(after)
+                        and original_destinations <= statuses.keys()
+                    )
+                    if verified and all(
+                        statuses[destination] for destination in original_destinations
+                    ):
                         break
                     if wait_or_stop(1.5, stop_event):
                         return False
-                if after and len(after) >= len(todays):
-                    verified = True
-                    still_incomplete = sum(
-                        1 for it in after if not it.get("isCompleted")
+                if verified:
+                    newly = sum(
+                        statuses[item.get("destination")] for item in incomplete
                     )
-                    newly = max(0, len(incomplete) - still_incomplete)
                 else:
                     self._log(
                         "[INFO] Post-run snapshot incomplete "
@@ -1901,26 +1918,16 @@ class NewDashboardDailySet:
             self.last_totals["newly"] = newly
             self.last_totals["final"] = already + newly
 
-            if newly > 0:
+            if verified and all(
+                statuses[destination] for destination in original_destinations
+            ):
                 self._log(f"New dashboard daily set: +{newly} completed this run.")
                 return True
 
-            if verified:
-                # We could re-read the cards and they are still incomplete: the
-                # visits did not credit (common in headless — Rewards often won't
-                # credit a headless session) or the items are quizzes needing
-                # manual answers. Report honestly and don't mark today done, so a
-                # later (visible) run can retry.
-                self._log(
-                    "[WARNING] Daily-set activities were opened but none are marked "
-                    "complete on the dashboard. Not marking today done — if this is "
-                    "a headless run, try again with the browser visible."
-                )
-            else:
-                self._log(
-                    "[WARNING] Could not re-read the dashboard to confirm daily-set "
-                    "completion. Not marking today done."
-                )
+            self._log(
+                f"[WARNING] Daily Set: {already + newly}/{total} confirmed complete. "
+                "A later run can retry the remaining activities."
+            )
             return False
 
         except Exception as e:

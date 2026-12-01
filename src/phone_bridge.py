@@ -17,7 +17,7 @@ import time
 import uuid
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .config import APP_DIR, CURRENT_VERSION, GUI_DIR
 
@@ -523,38 +523,32 @@ class PhoneBridge:
             def log_message(self, fmt, *args):
                 return
 
-            def _send_apk(self):
-                try:
-                    from .apk_update import apk_path, publish_local
+            def _send_apk(self, expected_digest):
+                from .apk_update import apk_bytes
 
-                    path = apk_path()
-                    if not os.path.isfile(path):
-                        publish_local()
-                    path = apk_path()
-                    if not os.path.isfile(path):
-                        return self._json(404, {"ok": False, "error": "no_apk"})
-                    size = os.path.getsize(path)
-                    self.send_response(200)
-                    self.send_header(
-                        "Content-Type", "application/vnd.android.package-archive"
+                try:
+                    body = apk_bytes(expected_digest)
+                except OSError:
+                    return self._json(503, {"ok": False, "error": "apk_unavailable"})
+                if body is None:
+                    error = "apk_changed" if expected_digest else "no_apk"
+                    return self._json(
+                        409 if expected_digest else 404, {"ok": False, "error": error}
                     )
-                    self.send_header(
-                        "Content-Disposition", "attachment; filename=AutoRewarder.apk"
-                    )
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Length", str(size))
-                    self.end_headers()
-                    with open(path, "rb") as fh:
-                        while True:
-                            chunk = fh.read(64 * 1024)
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                except Exception as e:
-                    try:
-                        self._json(500, {"ok": False, "error": str(e)})
-                    except Exception:
-                        pass
+                self.send_response(200)
+                self.send_header(
+                    "Content-Type", "application/vnd.android.package-archive"
+                )
+                self.send_header(
+                    "Content-Disposition", "attachment; filename=AutoRewarder.apk"
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
             def _json(self, code, payload):
                 raw = json.dumps(payload).encode("utf-8")
@@ -626,7 +620,9 @@ class PhoneBridge:
                     except Exception as e:
                         return self._json(200, {"ok": False, "error": str(e)})
                 if path == "/update/apk":
-                    return self._send_apk()
+                    return self._send_apk(
+                        parse_qs(urlparse(self.path).query).get("sha256", [""])[0]
+                    )
                 client_ip = self.client_address[0] if self.client_address else ""
                 phone = bridge._auth_phone(self._token(), client_ip)
                 if path == "/me":

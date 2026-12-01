@@ -16,8 +16,8 @@ android {
         applicationId "off.iglitch.autorewarder"
         minSdk 26
         targetSdk 34
-        versionCode 62
-        versionName "4.4.9"
+        versionCode 63
+        versionName "4.4.10"
     }
 
     signingConfigs {

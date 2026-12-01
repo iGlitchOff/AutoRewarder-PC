@@ -293,7 +293,9 @@ function cancel_custom_update() {
 function download_custom_update() {
   if (!_custom_update_url) return;
   if (window.pywebview && pywebview.api && typeof pywebview.api.open_update_window === 'function') {
-    pywebview.api.open_update_window(_custom_update_url, _custom_update_asset_name);
+    pywebview.api.open_update_window(_custom_update_url, _custom_update_asset_name).then(function (result) {
+      if (result && !result.ok) update_log(result.error);
+    }).catch(function (error) { update_log(error.message); });
     return;
   }
   if (window.pywebview && pywebview.api && typeof pywebview.api.download_and_install_update === 'function') {
@@ -324,8 +326,12 @@ function show_update_notice(result, manual) {
   if (original) {
     update_log_once('Hay una nueva versión del repositorio original (' + original.tag + '). Notifica al desarrollador; no se instalará automáticamente.');
   }
-  if (custom) {
+  if (custom && !custom.download_url) {
+    _update_panel(t("update_github_failed"), "");
+  } else if (custom) {
     _update_panel('Nueva actualización propia ' + custom.tag + '. ¿Quieres descargarla?', custom.download_url, custom.asset_name);
+  } else if (manual && !releases.some(function (item) { return item.kind === 'custom'; })) {
+    _update_panel(t('update_github_failed'), '');
   } else if (manual) {
     _update_panel(t('update_no_custom'), '');
     setTimeout(cancel_custom_update, 4000);
@@ -2216,7 +2222,7 @@ function set_phone_pair_step(step) {
 }
 
 function copy_apk_download_link() {
-  const url = (_phoneCache && _phoneCache.apk_download_url) || 'https://github.com/iGlitchOn/AutoRewarder-Mobile/releases/latest';
+  const url = (_phoneCache && _phoneCache.apk_download_url) || 'https://github.com/iGlitchOff/AutoRewarder-Mobile/releases/latest';
   const done = function () { show_toast(t('pair.apk_link_copied'), 'success'); };
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(url).then(done).catch(function () {

@@ -1,9 +1,9 @@
 [Setup]
 AppName=AutoRewarder
 AppId=AutoRewarder
-AppVersion=4.5.1
+AppVersion=4.5.2
 AppPublisher=iGlitchOff
-AppPublisherURL=https://github.com/iGlitchOn/AutoRewarder-PC
+AppPublisherURL=https://github.com/iGlitchOff/AutoRewarder-PC
 DefaultDirName={pf}\AutoRewarder
 DefaultGroupName=AutoRewarder
 OutputDir=dist
@@ -48,8 +48,8 @@ Name: "startmenu"; Description: "Create Start Menu shortcut"; GroupDescription: 
 
 [Run]
 Filename: "{app}\AutoRewarder.exe"; Description: "Launch AutoRewarder"; Flags: nowait postinstall skipifsilent
-  Filename: "https://github.com/iGlitchOn/AutoRewarder-PC/blob/main/USER_GUIDE.md"; Description: "Read User Guide on GitHub"; Flags: shellexec nowait postinstall skipifsilent unchecked
-  Filename: "https://github.com/iGlitchOn/AutoRewarder-PC"; Description: "Open GitHub repository"; Flags: shellexec nowait postinstall skipifsilent unchecked
+  Filename: "https://github.com/iGlitchOff/AutoRewarder-PC/blob/main/USER_GUIDE.md"; Description: "Read User Guide on GitHub"; Flags: shellexec nowait postinstall skipifsilent unchecked
+  Filename: "https://github.com/iGlitchOff/AutoRewarder-PC"; Description: "Open GitHub repository"; Flags: shellexec nowait postinstall skipifsilent unchecked
 Filename: "https://buymeacoffee.com/safarsin"; Description: "Support development (Buy me a coffee)"; Flags: shellexec nowait postinstall skipifsilent unchecked
 
 [UninstallDelete]

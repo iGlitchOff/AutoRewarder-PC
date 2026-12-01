@@ -142,6 +142,11 @@ if __name__ == "__main__":
     if not _acquire_gui_instance():
         sys.exit(0)
 
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        from src.windows_update import close_legacy_updater
+
+        threading.Thread(target=close_legacy_updater, daemon=True).start()
+
     try:
         from src.gui_assets import repair_bundled_gui
 

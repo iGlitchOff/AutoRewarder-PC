@@ -5,155 +5,177 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AutoRewarder</title>
   <style>
-    :root { color-scheme: dark; }
+    :root {
+      color-scheme: light;
+      --paper: #f5f8ff;
+      --ink: #142b4e;
+      --muted: #4d6281;
+      --blue: #225bcc;
+      --track: #dbe5f4;
+    }
     * { box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+    html, body { min-height: 100%; margin: 0; }
     body {
-      display: grid;
-      place-items: center;
-      background: radial-gradient(circle at 50% 42%, #171a24 0, #0b0d12 62%);
-      font-family: "Segoe UI", Arial, sans-serif;
-      color: #f2f3f5;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
     }
     .card {
-      width: 296px;
-      min-height: 318px;
-      padding: 30px 28px 25px;
+      min-height: 100vh;
+      padding: 21px 26px 14px;
       text-align: center;
-      border-radius: 12px;
-      background: #313338;
-      border: 1px solid rgba(255, 255, 255, .04);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, .28);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      animation: card-enter .32s ease-out both;
+      display: grid;
+      grid-template-rows: auto auto auto auto 1fr auto;
+      justify-items: center;
+      align-content: center;
+      background: radial-gradient(ellipse at 50% -20%, #d5e6ff 0%, var(--paper) 62%);
     }
-    .logo-stage {
+    .emblem {
       position: relative;
-      width: 80px;
-      height: 80px;
-      margin: 0 auto 22px;
       display: grid;
       place-items: center;
+      width: 78px;
+      height: 78px;
+      margin: 0 0 12px;
       border-radius: 50%;
-      background: #2b2d31;
-      border: 1px solid #1e1f22;
-      box-shadow: 0 0 0 6px rgba(88, 101, 242, .05), 0 8px 18px rgba(0, 0, 0, .22);
-      animation: stage-breathe 2.6s ease-in-out infinite;
+      background: #e3edff;
+      border: 1px solid #c1d5fa;
     }
     .logo {
-      position: relative;
-      z-index: 2;
-      width: 48px;
-      height: 48px;
-      object-fit: contain;
-      image-rendering: high-quality;
-      animation: logo-float 2.4s ease-in-out infinite;
+      width: 51px;
+      height: 51px;
+      animation: lift 2.8s ease-in-out infinite;
     }
-    .orbit { position: absolute; inset: 6px; border: 1px solid rgba(88, 101, 242, .7); border-left-color: transparent; border-radius: 50%; animation: orbit-spin 2.8s linear infinite; }
-    .orbit::after { content: ""; position: absolute; top: -3px; left: 50%; width: 6px; height: 6px; border-radius: 50%; background: #7280ff; box-shadow: 0 0 10px #5865f2; }
-    .loading-dots { height: 10px; margin-top: 14px; }
-    .loading-dots i { display: inline-block; width: 5px; height: 5px; margin: 0 3px; border-radius: 50%; background: #7280ff; animation: dot-pulse 1.2s ease-in-out infinite; }
-    .loading-dots i:nth-child(2) { animation-delay: .16s; }
-    .loading-dots i:nth-child(3) { animation-delay: .32s; }
-    h1 { margin: 0; font-size: 16px; font-weight: 600; color: #f2f3f5; }
-    #stage { margin: 16px 0 17px; font-size: 14px; font-weight: 700; color: #dbdee1; }
-    #detail { margin: 14px 0 0; color: #949ba4; font-size: 12px; line-height: 1.4; }
-    .track { width: 100%; height: 6px; overflow: hidden; border-radius: 999px; background: #4e5058; }
-    #bar { width: 2%; height: 100%; border-radius: inherit; background: #5865f2; transition: width .24s ease; }
-    .action-row {
-      display: flex;
-      gap: 10px;
-      margin-top: auto;
-      justify-content: center;
+    .signal {
+      position: absolute;
+      inset: -1px;
+      border: 2px solid transparent;
+      border-top-color: #3077e1;
+      border-right-color: #3077e1;
+      border-radius: 50%;
+      animation: spin 2.7s linear infinite;
     }
-    #retry-btn, #abort-btn {
+    h1 { margin: 0; font-size: 23px; line-height: 1.15; letter-spacing: -.035em; }
+    #stage { margin: 8px 0 15px; color: var(--ink); font-size: 14px; font-weight: 600; }
+    #detail {
+      margin: 9px 0 0;
+      align-self: start;
+      min-height: 16px;
+      max-height: 51px;
+      overflow: auto;
+      overflow-wrap: anywhere;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.35;
+      font-variant-numeric: tabular-nums;
+    }
+    .track { width: 100%; height: 5px; overflow: hidden; border-radius: 20px; background: var(--track); }
+    #bar { width: 0; height: 100%; border-radius: inherit; background: var(--blue); }
+    .track.indeterminate #bar { width: 30% !important; animation: sweep 1.45s ease-in-out infinite; }
+    .action-row { display: flex; justify-content: center; align-items: center; gap: 7px; min-height: 37px; }
+    button {
       display: none;
-      padding: 8px 16px;
-      color: #fff;
-      border: none;
-      border-radius: 4px;
-      font-size: 13px;
-      font-weight: 500;
+      padding: 7px 12px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      color: #244675;
+      background: transparent;
+      font: 600 12px "Segoe UI", sans-serif;
       cursor: pointer;
-      transition: background .15s;
     }
-    #retry-btn { background: #5865f2; }
-    #retry-btn:hover { background: #4752c4; }
-    #abort-btn { background: #da373c; }
-    #abort-btn:hover { background: #c93338; }
-    @keyframes stage-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.035); } }
-    @keyframes logo-float { 0%, 100% { transform: translateY(0) rotate(-3deg); } 50% { transform: translateY(-3px) rotate(3deg); } }
-    @keyframes orbit-spin { to { transform: rotate(360deg); } }
-    @keyframes dot-pulse { 0%, 100% { opacity: .35; transform: translateY(0) scale(.8); } 50% { opacity: 1; transform: translateY(-3px) scale(1); } }
-    @keyframes card-enter { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+    button:hover { background: #e5edfc; }
+    #retry-btn { color: white; background: var(--blue); }
+    #retry-btn:hover { background: #194caf; }
+    .card[data-state="error"] .signal, .card[data-state="finished"] .signal { display: none; }
+    .card[data-state="error"] .logo, .card[data-state="finished"] .logo { animation: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes lift { 50% { transform: translateY(-3px); } }
+    @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(435%); } }
     @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }
+      *, *::before, *::after { animation: none !important; transition: none !important; }
     }
   </style>
 </head>
 <body>
-  <main class="card" aria-live="polite">
-    <div class="logo-stage"><span class="orbit" aria-hidden="true"></span><img class="logo" src="autorewarder-icon.ico" alt="AutoRewarder"></div>
-    <h1 id="title">Updating AutoRewarder</h1>
-    <p id="stage">Closing AutoRewarder…</p>
-    <div class="track" id="track-container"><div id="bar"></div></div>
-    <div class="loading-dots" id="dots-container" aria-hidden="true"><i></i><i></i><i></i></div>
-    <p id="detail">The new version will open automatically.</p>
+  <main class="card" data-state="closing" aria-live="polite">
+    <div class="emblem" aria-hidden="true">
+      <span class="signal"></span><img class="logo" src="autorewarder-icon.ico" alt="">
+    </div>
+    <h1>AutoRewarder</h1>
+    <p id="stage">Preparing the update…</p>
+    <div class="track" id="track-container" role="progressbar" aria-labelledby="stage"><div id="bar"></div></div>
+    <p id="detail">AutoRewarder will reopen automatically.</p>
     <div class="action-row">
-      <button id="retry-btn" onclick="retryUpdate()">Retry</button>
-      <button id="abort-btn" onclick="abortUpdate()">Abort</button>
+      <button type="button" id="retry-btn" onclick="retryUpdate()">Retry</button>
+      <button type="button" id="abort-btn" onclick="abortUpdate()">Cancel</button>
     </div>
   </main>
   <script>
     const COPY = {
-      en: { title: "Updating AutoRewarder", closing: "Closing AutoRewarder…", downloading: "Downloading…", installing: "Installing…", replacing: "Replacing the old version…", cleaning: "Cleaning up…", finished: "Opening the new version…", detail: "The new version will open automatically.", error: "The update could not be installed.", retry: "Retry", abort: "Abort" },
-      es: { title: "Actualizando AutoRewarder", closing: "Cerrando AutoRewarder…", downloading: "Descargando…", installing: "Instalando…", replacing: "Reemplazando la versión anterior…", cleaning: "Limpiando…", finished: "Abriendo la nueva versión…", detail: "La nueva versión se abrirá automáticamente.", error: "No se pudo instalar la actualización.", retry: "Reintentar", abort: "Abortar" },
-      pt: { title: "Atualizando o AutoRewarder", closing: "Fechando o AutoRewarder…", downloading: "Baixando…", installing: "Instalando…", replacing: "Substituindo a versão anterior…", cleaning: "Limpando…", finished: "Abrindo a nova versão…", detail: "A nova versão será aberta automaticamente.", error: "Não foi possível instalar a atualização.", retry: "Tentar novamente", abort: "Abortar" },
-      zh: { title: "正在更新 AutoRewarder", closing: "正在关闭 AutoRewarder…", downloading: "正在下载…", installing: "正在安装…", replacing: "正在替换旧版本…", cleaning: "正在清理…", finished: "正在打开新版本…", detail: "新版本会自动打开。", error: "无法安装更新。", retry: "重试", abort: "中止" }
+      en: { closing: "Preparing the update…", downloading: "Downloading…", installing: "Checking the package…", replacing: "Installing the update…", finished: "Opening AutoRewarder…", detail: "AutoRewarder will reopen automatically.", error: "The update could not be installed.", retry: "Retry", abort: "Cancel" },
+      es: { closing: "Preparando la actualización…", downloading: "Descargando…", installing: "Verificando el paquete…", replacing: "Instalando la actualización…", finished: "Abriendo AutoRewarder…", detail: "AutoRewarder se abrirá automáticamente.", error: "No se pudo instalar la actualización.", retry: "Reintentar", abort: "Cancelar" },
+      pt: { closing: "Preparando a atualização…", downloading: "Baixando…", installing: "Verificando o pacote…", replacing: "Instalando a atualização…", finished: "Abrindo o AutoRewarder…", detail: "O AutoRewarder será aberto automaticamente.", error: "Não foi possível instalar a atualização.", retry: "Tentar novamente", abort: "Cancelar" },
+      zh: { closing: "正在准备更新…", downloading: "正在下载…", installing: "正在验证安装包…", replacing: "正在安装更新…", finished: "正在打开 AutoRewarder…", detail: "AutoRewarder 将自动重新打开。", error: "无法安装更新。", retry: "重试", abort: "取消" }
     };
-    COPY.en.detail = "Your current installation will be updated in place.";
-    COPY.es.detail = "La instalación actual se actualizará en su misma carpeta.";
-    COPY.pt.detail = "A instalação atual será atualizada na mesma pasta.";
-    COPY.zh.detail = "将在当前文件夹中直接更新现有安装。";
     let lang = "en";
+    let cancelling = false;
     function copy(key) { return (COPY[lang] || COPY.en)[key] || COPY.en[key]; }
     function render(stage, progress, detail) {
-      document.getElementById("title").textContent = copy("title");
-      document.getElementById("stage").textContent = stage === "error" ? copy("error") : copy(stage || "installing");
+      if (stage === "error") cancelling = false;
+      const card = document.querySelector(".card");
+      const track = document.getElementById("track-container");
+      const retry = document.getElementById("retry-btn");
+      const abort = document.getElementById("abort-btn");
+      card.dataset.state = stage;
+      document.getElementById("stage").textContent = copy(stage) || copy("installing");
       document.getElementById("detail").textContent = detail || copy("detail");
-      document.getElementById("retry-btn").textContent = copy("retry");
-      document.getElementById("abort-btn").textContent = copy("abort");
-      
-      if (stage === "error") {
-        document.getElementById("track-container").style.display = "none";
-        document.getElementById("dots-container").style.display = "none";
-        document.getElementById("retry-btn").style.display = "block";
-        document.getElementById("abort-btn").style.display = "block";
-      } else {
-        document.getElementById("track-container").style.display = "block";
-        document.getElementById("dots-container").style.display = "block";
-        document.getElementById("retry-btn").style.display = "none";
-        document.getElementById("abort-btn").style.display = "none";
-        const base = { closing: 0, downloading: 5, installing: 35, replacing: 65, cleaning: 85, finished: 100 }[stage] || 0;
-        const fraction = typeof progress === "number" ? progress : 0;
-        const value = stage === "downloading" ? Math.min(35, 5 + fraction * 30) : Math.max(base, base + fraction * 15);
-        document.getElementById("bar").style.width = Math.round(value) + "%";
-      }
+      retry.textContent = copy("retry");
+      abort.textContent = copy("abort");
+
+      const error = stage === "error";
+      const canCancel = stage === "downloading" && window.pywebview && pywebview.api.abort;
+      track.style.visibility = error ? "hidden" : "visible";
+      retry.style.display = error ? "block" : "none";
+      abort.style.display = (error || (canCancel && !cancelling)) ? "block" : "none";
+
+      const determinate = typeof progress === "number";
+      const transferring = stage === "downloading";
+      const indeterminate = (stage === "closing" || (transferring && !determinate));
+      const fraction = transferring && determinate ? Math.max(0, Math.min(1, progress)) : 1;
+      const percentage = Math.round(fraction * 100);
+      track.classList.toggle("indeterminate", indeterminate);
+      if (indeterminate || error) track.removeAttribute("aria-valuenow");
+      else track.setAttribute("aria-valuenow", String(percentage));
+      document.getElementById("bar").style.width = (indeterminate || error ? 0 : percentage) + "%";
     }
     function update_progress(stage, progress, detail) { render(stage, progress, detail); }
+    function runUpdate() {
+      const api = pywebview.api;
+      const call = api.start_update ? api.start_update() : api.start_pending_update();
+      return call.then(function (result) {
+        if (result && result.ok === false) render("error", 0, result.error);
+      }).catch(function (error) { render("error", 0, error.message); });
+    }
     function retryUpdate() {
-      if (window.pywebview) { pywebview.api.retry(); }
+      if (!window.pywebview) return;
+      render("closing", 0);
+      if (pywebview.api.retry) pywebview.api.retry().catch(function (error) { render("error", 0, error.message); });
+      else runUpdate();
     }
     function abortUpdate() {
-      if (window.pywebview) { pywebview.api.abort(); }
+      if (!window.pywebview) return;
+      const api = pywebview.api;
+      cancelling = true;
+      document.getElementById("abort-btn").style.display = "none";
+      const result = api.abort ? api.abort() : api.restore_after_update_error();
+      result.catch(function (error) { render("error", 0, error.message); });
     }
     window.addEventListener("pywebviewready", function () {
       pywebview.api.get_settings().then(function (settings) {
         lang = settings.ui_locale || "en";
         render("closing", 0);
-        return pywebview.api.start_update();
+        return runUpdate();
       }).catch(function (error) {
         render("error", 0, error && error.message ? error.message : copy("detail"));
       });
