@@ -297,9 +297,14 @@ def _run_account(api, acc, pc_override=None, mobile_override=None, force=False):
 
 
 def main():
-    """Parse CLI args and run scheduled or targeted accounts."""
+    """Run Windows sign-in work, scheduled runs, or targeted accounts."""
     parser = argparse.ArgumentParser(
         description="AutoRewarder headless / scheduled runner (multi-account aware)"
+    )
+    parser.add_argument(
+        "--from-login",
+        action="store_true",
+        help="At Windows sign-in, run only today's pending work for the selected account.",
     )
     parser.add_argument(
         "--account",
@@ -322,6 +327,16 @@ def main():
         parser.error("--mobile must be >= 0")
 
     api = _create_headless_api()
+
+    if args.from_login:
+        try:
+            api._login_autorun()
+        finally:
+            try:
+                api.shutdown()
+            except Exception as exc:
+                console_log(f"[WARNING] Shutdown error: {exc}")
+        return
 
     accounts = api.account_manager.list()
     if not accounts:

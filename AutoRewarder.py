@@ -126,13 +126,11 @@ if __name__ == "__main__":
 
     # Scheduled and sign-in launches must never create a GUI window. The old
     # --from-login path opened pywebview first and only then started the run,
-    # which stole focus from whatever the user was doing. Both background
-    # entry points use the same headless runner now; the remaining arguments
-    # (e.g. --account, --pc, --mobile) stay available to its parser.
+    # which stole focus from whatever the user was doing. The headless runner
+    # still needs --from-login to distinguish pending work from a timed task.
     if args.headless or args.from_login:
-        for flag in ("--headless", "--from-login"):
-            if flag in sys.argv:
-                sys.argv.remove(flag)
+        if args.headless:
+            sys.argv.remove("--headless")
 
         from AutoRewarder_CLI import main as headless_main
 

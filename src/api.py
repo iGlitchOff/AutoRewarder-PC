@@ -66,6 +66,17 @@ from .stats import (
 # not yet have a `run_time` value. Each account stores its own time in
 # meta.json; this constant is only the fallback default for fresh accounts.
 AUTOSTART_TIME = "09:00"
+_SESSION_COUNTERS = (
+    "pc",
+    "mobile",
+    "cards",
+    "earn",
+    "quests",
+    "visual",
+    "checkins",
+    "news",
+    "edge_minutes",
+)
 
 # Keep the displayed Rewards balance reasonably fresh without repeatedly
 # opening WebDriver against the same Edge profile. Launch, account changes,
@@ -196,17 +207,7 @@ class AutoRewarderAPI:
         self.stats = None
 
         # Per-run stats accumulators, reset at the start of every main() call.
-        self._session_counts = {
-            "pc": 0,
-            "mobile": 0,
-            "cards": 0,
-            "earn": 0,
-            "quests": 0,
-            "visual": 0,
-            "checkins": 0,
-            "news": 0,
-            "edge_minutes": 0,
-        }
+        self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
         self._last_scraped_balance = None
         # Whether the Daily Set / visual search already ran in this main() call.
         # A "Force …" setting is persistent, so without these the PC batches of
@@ -456,7 +457,9 @@ class AutoRewarderAPI:
             except Exception:
                 pass
             daily_only = work["pc"] == 0 and work["mobile"] == 0
-            self.main(work["pc"], work["mobile"], daily_only)
+            self.main(
+                work["pc"], work["mobile"], daily_only=daily_only, run_context="login"
+            )
         except Exception as e:
             self.log(f"[ERROR] Sign-in run failed: {e}")
         if not self._manual_stop_requested:
@@ -2924,17 +2927,7 @@ class AutoRewarderAPI:
         scope = str(scope or "chart").strip().lower()
         with self._stats_lock:
             self.stats.reset_stats(scope=scope)
-        self._session_counts = {
-            "pc": 0,
-            "mobile": 0,
-            "cards": 0,
-            "earn": 0,
-            "quests": 0,
-            "visual": 0,
-            "checkins": 0,
-            "news": 0,
-            "edge_minutes": 0,
-        }
+        self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
         self._notify_stats_refresh()
         self.log(f"Statistics reset ({scope}).")
         return self.get_stats()
@@ -3783,9 +3776,9 @@ class AutoRewarderAPI:
             pc_count (int): how many searches to do in the PC phase (ignored if daily_only)
             mobile_count (int): how many searches to do in the Mobile phase (ignored if daily_only)
             daily_only (bool): whether to skip searches and just run the Daily Set
-            run_context (str): The context in which the bot is running ("manual" or "scheduled")
+            run_context (str): The run context ("manual", "scheduled", or "login").
         """
-        if run_context not in ("manual", "scheduled"):
+        if run_context not in ("manual", "scheduled", "login"):
             self.log(
                 f"[WARNING] Unknown run context '{run_context}'. Using scheduled mode."
             )
@@ -3814,7 +3807,7 @@ class AutoRewarderAPI:
             daily_only = True
 
         schedule = {}
-        if not daily_only and self.account_meta is not None:
+        if not daily_only and run_context != "login" and self.account_meta is not None:
             try:
                 schedule = self.account_meta.get_schedule() or {}
             except Exception:
@@ -3858,13 +3851,7 @@ class AutoRewarderAPI:
 
         # Reset per-run stats accumulators. _run_phase / _run_daily_only feed
         # these; _record_session_stats() folds them into stats.json at the end.
-        self._session_counts = {
-            "pc": 0,
-            "mobile": 0,
-            "cards": 0,
-            "earn": 0,
-            "quests": 0,
-        }
+        self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
         self._last_scraped_balance = None
         self._daily_set_attempted = False
         self._visual_search_attempted = False
@@ -3968,7 +3955,7 @@ class AutoRewarderAPI:
                 except Exception:
                     pass
 
-                if self.account_meta is not None:
+                if self.account_meta is not None and run_context != "login":
                     try:
                         from datetime import date
 
@@ -4034,17 +4021,7 @@ class AutoRewarderAPI:
 
         # Counts are now on disk. Clear in-flight so the GUI refresh (still
         # inside the run lock) cannot overlay them a second time.
-        self._session_counts = {
-            "pc": 0,
-            "mobile": 0,
-            "cards": 0,
-            "earn": 0,
-            "quests": 0,
-            "visual": 0,
-            "checkins": 0,
-            "news": 0,
-            "edge_minutes": 0,
-        }
+        self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
         self._notify_stats_refresh()
 
     def _report_dashboard_steps(self, live, totals):
