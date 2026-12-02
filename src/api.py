@@ -16,6 +16,7 @@ import threading
 import webbrowser
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # `webview` (pywebview) is imported lazily inside `open_history_window` — the
 # only method that needs it — so AutoRewarder_CLI.py can import
@@ -3395,15 +3396,29 @@ class AutoRewarderAPI:
                     break
         if not item:
             return {"ok": False, "error": "unknown"}
-        url = item.get("url") or ""
-        try:
-            if url.startswith("ms-settings:"):
+        url = str(item.get("url") or "")
+        if url.startswith("ms-settings:"):
+            if sys.platform != "win32":
+                return {"ok": False, "error": "open_failed"}
+            try:
                 os.startfile(url)
-            else:
-                webbrowser.open(url)
-            return {"ok": True, "url": url}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
+            except OSError:
+                return {"ok": False, "error": "open_failed"}
+        else:
+            try:
+                link = urlsplit(url)
+            except ValueError:
+                return {"ok": False, "error": "invalid_url"}
+            if link.scheme not in ("https", "http") or not link.hostname:
+                return {"ok": False, "error": "invalid_url"}
+            try:
+                # The ordinary Edge session stays open independently of background scrapes.
+                subprocess.Popen([DriverManager.edge_binary(), url], close_fds=True)
+            except FileNotFoundError:
+                return {"ok": False, "error": "edge_not_found"}
+            except (OSError, ValueError):
+                return {"ok": False, "error": "open_failed"}
+        return {"ok": True, "url": url}
 
     def _fetch_balance_with_driver(self, driver, attempts=8):
         """

@@ -2,7 +2,7 @@
 
 AutoRewarder PC es la aplicación de Windows que centraliza las búsquedas y tareas de Microsoft Rewards desde una interfaz gráfica. También puede coordinarse con la aplicación móvil para enviar comandos, consultar el estado del teléfono y ejecutar las búsquedas móviles disponibles.
 
-> Versión documentada: **4.5.6**<br>
+> Versión documentada: **4.5.7**<br>
 > Repositorio de esta distribución: [iGlitchOff/AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC)
 
 ## Qué hace

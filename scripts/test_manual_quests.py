@@ -1,5 +1,6 @@
 """Regression coverage for account-scoped quest detection."""
 
+import sys
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -7,6 +8,7 @@ from unittest.mock import Mock, patch
 from src.api import AutoRewarderAPI
 from src.dailytasks.new_dashboard import EARN_URL, NewDashboardDailySet
 from src.dailytasks.runner import DailySet
+from src.emulator.driver import DriverManager
 
 
 class ManualQuestTests(unittest.TestCase):
@@ -117,3 +119,67 @@ class ManualQuestTests(unittest.TestCase):
         api._manual_refresh_lock = threading.Lock()
         api._safe_log = Mock()
         return api
+
+
+class OpenManualQuestTests(unittest.TestCase):
+    url = "https://rewards.bing.com/earn/quest/example"
+    edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+
+    def make_api(self, url):
+        api = AutoRewarderAPI.__new__(AutoRewarderAPI)
+        api.get_manual_tasks = Mock(
+            return_value={"tasks": [{"id": "example", "url": url}]}
+        )
+        return api
+
+    def test_a_quest_opens_in_edge_with_the_normal_browser_session(self):
+        api = self.make_api(self.url)
+        with (
+            patch.object(DriverManager, "edge_binary", return_value=self.edge),
+            patch("src.api.subprocess.Popen") as launch,
+            patch("src.api.webbrowser.open") as default_browser,
+        ):
+            self.assertEqual(
+                api.open_manual_task("example"), {"ok": True, "url": self.url}
+            )
+        launch.assert_called_once_with([self.edge, self.url], close_fds=True)
+        default_browser.assert_not_called()
+
+    def test_missing_edge_reports_an_error_without_falling_back(self):
+        api = self.make_api(self.url)
+        with (
+            patch.object(DriverManager, "edge_binary", return_value=self.edge),
+            patch("src.api.subprocess.Popen", side_effect=FileNotFoundError),
+            patch("src.api.webbrowser.open") as default_browser,
+        ):
+            self.assertEqual(
+                api.open_manual_task("example"),
+                {"ok": False, "error": "edge_not_found"},
+            )
+        default_browser.assert_not_called()
+
+    def test_local_system_settings_keep_their_system_handler(self):
+        api = self.make_api(self.url)
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch("src.api.os.startfile", create=True) as open_settings,
+            patch("src.api.subprocess.Popen") as launch,
+        ):
+            self.assertEqual(
+                api.open_manual_task("default_bing"),
+                {"ok": True, "url": "ms-settings:defaultapps"},
+            )
+        open_settings.assert_called_once_with("ms-settings:defaultapps")
+        launch.assert_not_called()
+
+    def test_other_url_schemes_are_rejected(self):
+        api = self.make_api("file:///C:/example")
+        with (
+            patch("src.api.subprocess.Popen") as launch,
+            patch("src.api.webbrowser.open") as default_browser,
+        ):
+            self.assertEqual(
+                api.open_manual_task("example"), {"ok": False, "error": "invalid_url"}
+            )
+        launch.assert_not_called()
+        default_browser.assert_not_called()

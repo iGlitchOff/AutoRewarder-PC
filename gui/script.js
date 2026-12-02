@@ -1922,7 +1922,15 @@ function _manual_row(task, isIgnored) {
   openBtn.className = 'btn-secondary';
   openBtn.textContent = t('tasks.open');
   openBtn.onclick = function () {
-    if (window.pywebview && pywebview.api) pywebview.api.open_manual_task(task.id);
+    if (!window.pywebview || !pywebview.api) return;
+    pywebview.api.open_manual_task(task.id).then(function (result) {
+      if (result && result.ok) return;
+      const key = result && result.error === 'edge_not_found'
+        ? 'tasks.edge_not_found' : 'tasks.open_failed';
+      show_toast(t(key), 'error');
+    }).catch(function () {
+      show_toast(t('tasks.open_failed'), 'error');
+    });
   };
   actions.appendChild(openBtn);
   if (isIgnored) {

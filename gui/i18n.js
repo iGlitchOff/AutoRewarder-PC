@@ -506,6 +506,8 @@ const UI_COPY = {
   "settings.login_hint": { en: "When you sign in to Windows, run leftover searches and daily tasks. If everything is already done, AutoRewarder closes.", es: "Al iniciar sesión en Windows, ejecuta las búsquedas y tareas diarias pendientes. Si todo está completo, se cierra solo.", pt: "Ao entrar no Windows, executa pesquisas e tarefas diárias pendentes. Se tudo estiver concluído, fecha sozinho.", zh: "登录 Windows 时运行剩余搜索和每日任务。若全部完成则自动关闭。" },
   "settings.preparing_driver": { en: "Preparing browser driver…", es: "Preparando controlador del navegador…", pt: "Preparando driver do navegador…", zh: "正在准备浏览器驱动…" },
   "tasks.open": { en: "Open", es: "Abrir", pt: "Abrir", zh: "打开" },
+  "tasks.edge_not_found": { en: "Microsoft Edge could not be found.", es: "No se encontró Microsoft Edge.", pt: "O Microsoft Edge não foi encontrado.", zh: "找不到 Microsoft Edge。" },
+  "tasks.open_failed": { en: "Could not open this task.", es: "No se pudo abrir esta misión.", pt: "Não foi possível abrir esta tarefa.", zh: "无法打开此任务。" },
   "tasks.ignore": { en: "Ignore", es: "Ignorar", pt: "Ignorar", zh: "忽略" },
   "tasks.unignore": { en: "Unignore", es: "Restaurar", pt: "Restaurar", zh: "取消忽略" },
   "tasks.remove": { en: "Remove", es: "Eliminar", pt: "Remover", zh: "移除" },
