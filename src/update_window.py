@@ -40,6 +40,39 @@ def _round_window(window):
         gdi.DeleteObject(shape)
 
 
+def _start_native_drag(window):
+    form = window.native
+    if os.name != "nt" or form is None or form.IsDisposed:
+        return
+
+    from System import Action  # type: ignore[import-not-found]
+
+    user = ctypes.windll.user32
+    user.GetAsyncKeyState.restype = wintypes.SHORT
+    user.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user.SendMessageW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    ]
+    user.SendMessageW.restype = ctypes.c_ssize_t
+
+    def begin():
+        # A queued drag can arrive after the mouse button has been released.
+        if not (user.GetAsyncKeyState(0x01) & 0x8000):
+            return
+        pointer = wintypes.POINT()
+        if not user.GetCursorPos(ctypes.byref(pointer)):
+            return
+        screen_position = (pointer.x & 0xFFFF) | ((pointer.y & 0xFFFF) << 16)
+        user.ReleaseCapture()
+        # WM_NCLBUTTONDOWN with HTCAPTION lets Windows take over the drag.
+        user.SendMessageW(form.Handle.ToInt64(), 0x00A1, 2, screen_position)
+
+    form.BeginInvoke(Action(begin))
+
+
 def create_update_window(webview, api, theme):
     window = webview.create_window(
         "AutoRewarder Update",
@@ -50,10 +83,16 @@ def create_update_window(webview, api, theme):
         resizable=False,
         frameless=True,
         easy_drag=False,
+        draggable=False,
         on_top=True,
         shadow=False,
         background_color=UPDATER_BACKGROUNDS[normalize_updater_theme(theme)],
     )
+
+    def start_updater_drag():
+        _start_native_drag(window)
+
+    window.expose(start_updater_drag)
     window.events.before_show += _round_window
     # A second window created by an already-running WebView can be shown
     # before create_window returns. Apply its region now too.

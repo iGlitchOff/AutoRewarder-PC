@@ -58,6 +58,7 @@
     }
     .card {
       min-height: 100vh;
+      cursor: grab;
       padding: 21px 26px 14px;
       text-align: center;
       display: grid;
@@ -66,6 +67,7 @@
       align-content: center;
       background: radial-gradient(ellipse at 50% -20%, var(--wash) 0%, var(--paper) 62%);
     }
+    .card:active { cursor: grabbing; }
     .emblem {
       position: relative;
       display: grid;
@@ -148,6 +150,14 @@
     </div>
   </main>
   <script>
+    document.querySelector(".card").addEventListener("mousedown", function (event) {
+      if (event.button !== 0 || event.target.closest("button")) return;
+      const startDrag = window.pywebview?.api?.start_updater_drag;
+      if (!startDrag) return;
+      event.preventDefault();
+      startDrag();
+    });
+
     const COPY = {
       en: { closing: "Preparing the update…", downloading: "Downloading…", installing: "Checking the package…", replacing: "Installing the update…", finished: "Opening AutoRewarder…", detail: "AutoRewarder will reopen automatically.", error: "The update could not be installed.", retry: "Retry", abort: "Cancel" },
       es: { closing: "Preparando la actualización…", downloading: "Descargando…", installing: "Verificando el paquete…", replacing: "Instalando la actualización…", finished: "Abriendo AutoRewarder…", detail: "AutoRewarder se abrirá automáticamente.", error: "No se pudo instalar la actualización.", retry: "Reintentar", abort: "Cancelar" },
