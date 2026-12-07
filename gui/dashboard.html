@@ -30,6 +30,7 @@
         <span class="hero-value" id="total_points">—</span>
         <span class="hero-label" id="total_label" data-i18n="total_points">Total points</span>
         <span class="hero-sub" id="total_sub"></span>
+        <span class="hero-sub" id="refresh_status" role="status" hidden></span>
         <button id="refresh_btn" class="refresh-btn" type="button" title="Open a headless browser to read your current balance">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="23 4 23 10 17 10"></polyline>
@@ -532,30 +533,30 @@
       box.hidden = false;
     }
 
-    // isManual=true → user clicked the button: surface errors + the diagnostic
-    // box. isManual=false → silent best-effort auto-refresh on open: on failure
-    // just leave the estimate, no scary red box (it may simply be racing the
-    // launch-time capture for the same Edge profile).
-    function do_refresh_balance(isManual) {
-      if (isManual === undefined) isManual = true;
+    function set_refresh_status(message) {
+      const status = document.getElementById('refresh_status');
+      if (!status) return;
+      status.textContent = message || '';
+      status.hidden = !message;
+    }
+
+    function do_refresh_balance() {
       if (!window.pywebview || !pywebview.api || !pywebview.api.refresh_balance) return;
+      set_refresh_status('');
       set_refresh_busy(true);
-      pywebview.api.refresh_balance().then(function (res) {
+      return pywebview.api.refresh_balance().then(function (res) {
         if (res && res.ok) {
           hide_diag();
-          // Re-pull so the hero + derived fields + accounts table all update.
           pywebview.api.get_stats().then(render_current_stats);
           pywebview.api.get_all_stats().then(render_accounts);
           return;
         }
-        if (isManual) {
-          const sub = document.getElementById('total_sub');
-          if (sub) sub.textContent = (res && REFRESH_ERRORS[res.error]) || t('refresh_failed');
-          if (res && res.error === 'not_found') show_diag(res); else hide_diag();
-        }
+        set_refresh_status((res && REFRESH_ERRORS[res.error]) || t('refresh_failed'));
+        if (res && res.error === 'not_found') show_diag(res); else hide_diag();
       }).catch(function (err) {
+        set_refresh_status(t('refresh_failed'));
         console.error('refresh_balance failed:', err);
-      }).then(function () {
+      }).finally(function () {
         set_refresh_busy(false);
       });
     }
@@ -564,7 +565,7 @@
       pywebview.api.get_current_account().then(render_pill);
       pywebview.api.get_all_stats().then(render_accounts);
       const btn = document.getElementById('refresh_btn');
-      if (btn) btn.addEventListener('click', function () { do_refresh_balance(true); });
+      if (btn) btn.addEventListener('click', do_refresh_balance);
 
       const resetBtn = document.getElementById('reset_chart_btn');
       const resetModal = document.getElementById('reset_stats_modal');
@@ -606,13 +607,6 @@
 
       pywebview.api.get_stats().then(function (stats) {
         render_current_stats(stats);
-        // No real balance captured yet → silently try to fetch it now, instead
-        // of leaving the user on an estimate. Silent so a transient failure
-        // (e.g. racing the launch-time capture) doesn't pop the red diagnostic.
-        if (stats && stats.derived && stats.derived.is_estimate) {
-          do_refresh_balance(false);
-        }
-
         // Re-render the chart whenever its true width is known/changes. This
         // fires once right after layout (correcting any 0/tiny first-paint
         // measurement) and on every window resize, so the visible day count

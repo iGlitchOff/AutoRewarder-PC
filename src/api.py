@@ -2545,39 +2545,8 @@ class AutoRewarderAPI:
             self.log(f"Switched to account '{current['label']}'.")
         self._broadcast_account_ui()
 
-        # Refresh the new account's real balance in the background so the card
-        # shows an up-to-date total, not just the last stored one.
-        if self.account_meta is not None and self.account_meta.is_first_setup_done():
-            threading.Thread(
-                target=self._refresh_balance_async,
-                args=(account_id,),
-                daemon=True,
-            ).start()
+        self._notify_stats_refresh()
         return True
-
-    def _refresh_balance_async(self, account_id):
-        """
-        Background balance refresh for a specific account. Only runs while that
-        account is still selected, and retries with exponential backoff if the
-        driver is momentarily busy (warmup / another refresh). A "busy" result
-        means no scrape happened, so retrying doesn't add extra hits to
-        Microsoft. Stops on success, account change, or a non-busy result.
-        """
-        retries = 3
-        delay = 0.5
-        for attempt in range(retries):
-            if self.account_manager.current_id() != account_id:
-                return  # switched away; that switch triggers its own refresh
-            try:
-                result = self.refresh_balance()
-            except Exception as e:
-                self.log(f"[WARNING] Background balance refresh failed: {e}")
-                return
-            if not isinstance(result, dict) or result.get("error") != "busy":
-                return  # succeeded, or a non-retryable outcome
-            if attempt < retries - 1:
-                time.sleep(delay)
-                delay *= 2
 
     def rename_account(self, account_id, new_label):
         """
@@ -2843,9 +2812,14 @@ class AutoRewarderAPI:
 
         Returns None when no account is selected.
         """
-        if self.stats is None:
+        current = self.account_manager.get_current()
+        manager = self.stats
+        if not current or manager is None:
             return None
-        data = self._with_inflight_stats(self.stats.get_stats())
+        account_id = current["id"]
+        if manager.stats_file != stats_path(account_id):
+            return None
+        data = self._with_inflight_stats(manager.get_stats())
 
         balance = data["balance"]["current"]
         last = data["last_session"]
@@ -2902,13 +2876,14 @@ class AutoRewarderAPI:
             "points_per_card": POINTS_PER_CARD,
         }
 
-        current = self.account_manager.get_current()
-        if current:
-            data["account"] = {
-                "id": current["id"],
-                "label": current["label"],
-                "first_setup_done": bool(current.get("first_setup_done")),
-            }
+        # A switch may race the read; never publish data under another account.
+        if self.stats is not manager or self.account_manager.current_id() != account_id:
+            return None
+        data["account"] = {
+            "id": account_id,
+            "label": current["label"],
+            "first_setup_done": bool(current.get("first_setup_done")),
+        }
         return data
 
     def reset_stats(self, scope="chart"):

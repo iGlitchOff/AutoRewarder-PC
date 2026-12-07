@@ -534,7 +534,7 @@ const UI_COPY = {
   "refresh_failed": { en: "Refresh failed.", es: "Falló la actualización.", pt: "Falha ao atualizar.", zh: "刷新失败。" },
   "refresh_error_no_account": { en: "No account selected.", es: "No hay cuenta seleccionada.", pt: "Nenhuma conta selecionada.", zh: "未选择账户。" },
   "refresh_error_setup": { en: "Complete First Setup for this account first.", es: "Completa primero la configuración inicial de esta cuenta.", pt: "Conclua primeiro a configuração inicial desta conta.", zh: "请先完成此账户的初始设置。" },
-  "refresh_error_busy": { en: "Browser busy (a run or startup is using it) — try again in a moment.", es: "El navegador está ocupado; inténtalo en un momento.", pt: "O navegador está ocupado; tente novamente em instantes.", zh: "浏览器正忙，请稍后重试。" },
+  "refresh_error_busy": { en: "A task is using Edge. Showing saved data.", es: "Una tarea está usando Edge. Mostrando los datos guardados.", pt: "Uma tarefa está usando o Edge. Mostrando os dados salvos.", zh: "有任务正在使用 Edge，目前显示已保存的数据。" },
   "refresh_error_not_found": { en: "Couldn't read the balance from the rewards page.", es: "No se pudo leer el saldo desde la página de Rewards.", pt: "Não foi possível ler o saldo na página do Rewards.", zh: "无法从 Rewards 页面读取余额。" },
   "refresh_error_driver": { en: "Could not open the browser to read the balance.", es: "No se pudo abrir el navegador para leer el saldo.", pt: "Não foi possível abrir o navegador para ler o saldo.", zh: "无法打开浏览器读取余额。" },
   "refresh_error_changed": { en: "Account changed during refresh — try again.", es: "La cuenta cambió durante la actualización; inténtalo de nuevo.", pt: "A conta mudou durante a atualização; tente novamente.", zh: "刷新期间账户已切换，请重试。" },
