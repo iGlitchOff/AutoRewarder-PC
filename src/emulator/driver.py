@@ -353,8 +353,6 @@ class DriverManager:
             headless = True
         mobile = bool(mobile or is_mobile)
 
-        previous_foreground = self._foreground_window()
-
         os.makedirs(self.profile_path, exist_ok=True)
         # A forced app close can leave msedge.exe alive with this account's
         # profile. Chromium rejects a second process using the same profile,
@@ -406,16 +404,10 @@ class DriverManager:
                 )
                 options.add_argument("--disable-sync")
 
-            if background:
+            if headless:
                 options.add_argument("--headless=new")
-                options.add_argument("--disable-gpu")
-                options.add_argument("--window-position=-32000,-32000")
-            elif headless:
-                # Off-screen window, not --headless=new. Chromium headless
-                # often skips painting the Next.js /earn cards, so quizzes
-                # and puzzles never appear. An off-screen GPU window still
-                # hydrates and can credit Rewards.
-                options.add_argument("--window-position=-32000,-32000")
+                if background:
+                    options.add_argument("--disable-gpu")
 
             if recovery_mode:
                 options.add_argument("--disable-gpu")
@@ -451,7 +443,7 @@ class DriverManager:
                     raise
                 self.close_running_edge(settle=False)
                 self._clear_profile_locks()
-                if not background and self._session_died(err):
+                if not headless and self._session_died(err):
                     if stop_event is not None and stop_event.is_set():
                         self.kill_now(wait=True)
                         raise
@@ -488,9 +480,6 @@ class DriverManager:
                     time.sleep(delay)
         if _driver is None:
             raise last_err
-
-        if headless:
-            self._restore_foreground_if_edge(previous_foreground)
 
         use_mobile = bool(mobile or bing_app)
         mobile_ua = self.BING_APP_USER_AGENT if bing_app else self.MOBILE_USER_AGENT
@@ -680,13 +669,13 @@ class DriverManager:
 
     def start_native_edge(self, url, port=None, stop_event=None, hide=False):
         """
-        Launch a real (non-WebDriver) Edge on this account profile with a
-        debug port so we can attach. When ``hide`` is enabled, keep its
-        window off-screen and request a non-activating show state so the
-        streak cannot take focus.
+        Launch a visible native Edge on the dedicated account profile.
+        A caller requesting hidden mode must not create a desktop window.
         """
         from ..utils import wait_or_stop
 
+        if hide:
+            raise RuntimeError("This activity needs a visible Edge window.")
         if not self._managed_profile():
             raise RuntimeError("Select an AutoRewarder account before opening Edge.")
         previous_foreground = self._foreground_window()
@@ -708,11 +697,7 @@ class DriverManager:
             f"--remote-debugging-port={port}",
             "--remote-allow-origins=*",
         ]
-        if hide:
-            args.append("--window-position=-32000,-32000")
-            args.append("--window-size=1280,800")
-        else:
-            args.append("--start-maximized")
+        args.append("--start-maximized")
         args.append(url or "https://www.bing.com/?form=EDGNTC")
         creationflags = 0
         startupinfo = None

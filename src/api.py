@@ -4541,6 +4541,13 @@ class AutoRewarderAPI:
         if minutes <= 0:
             self._report("Edge browsing", "skip", "already 30/30 or not listed")
             return
+        if self.driver_manager.hide_browser:
+            self._report(
+                "Edge browsing",
+                "skip",
+                "requires a visible window; hidden mode is enabled",
+            )
+            return
         self.log(
             f"[6/8] Edge browsing — real Edge window for leftover {minutes} min "
             "(foreground; relaunch if stuck at 5/30)."

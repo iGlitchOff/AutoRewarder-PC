@@ -1943,6 +1943,11 @@ class NewDashboardDailySet:
         """Quit the WebDriver session and browse in a real foreground Edge."""
         minutes = max(1, int(minutes or 30))
         mgr = getattr(self, "_driver_manager", None)
+        if mgr is not None and mgr.hide_browser:
+            self._log(
+                "Edge browsing requires a visible window; skipped in hidden mode."
+            )
+            return
         if mgr is not None:
             try:
                 mgr.close_running_edge(settle=False)
@@ -1968,6 +1973,9 @@ def run_native_edge_streak(logger, stop_event, minutes, driver_manager):
     log = logger if callable(logger) else (lambda *_: None)
     if driver_manager is None or not isinstance(driver_manager, DriverManager):
         log("[WARNING] Edge streak: no profile manager, skipping.")
+        return
+    if driver_manager.hide_browser:
+        log("Edge browsing requires a visible window; skipped in hidden mode.")
         return
     minutes = max(1, int(minutes or 30))
     pages = (
