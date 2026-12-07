@@ -2,6 +2,7 @@
 
 import os
 import platform
+import re
 import socket
 import subprocess
 import time
@@ -71,8 +72,8 @@ class DriverManager:
         self.profile_path = profile_path
         self.hide_browser = hide_browser
         self._active_driver = None
-        self._driver_pids = set()
-        self._native_pids = []
+        self._driver_processes = []
+        self._native_processes = []
         self._killing = False
 
     @property
@@ -84,7 +85,7 @@ class DriverManager:
         self.profile_path = value
 
     def _register_driver(self, driver):
-        """Record the active WebDriver instance and its service process PID."""
+        """Record the active WebDriver instance and its owned service process handle."""
         self._active_driver = driver
         if driver is None:
             return
@@ -93,7 +94,7 @@ class DriverManager:
             process = getattr(service, "process", None)
             pid = getattr(process, "pid", None)
             if pid:
-                self._driver_pids.add(int(pid))
+                self._driver_processes.append(process)
         except Exception:
             pass
 
@@ -343,11 +344,8 @@ class DriverManager:
         if stop_event is not None and stop_event.is_set():
             raise RuntimeError("Run stopped before browser launch")
 
-        if not self.profile_path:
-            raise RuntimeError(
-                "No account selected: cannot start the browser. "
-                "Create or select an account first."
-            )
+        if not self._managed_profile():
+            raise RuntimeError("Select an AutoRewarder account before opening Edge.")
 
         if headless is None:
             headless = self.hide_browser
@@ -364,8 +362,7 @@ class DriverManager:
         # Edge 133+ also relaunches itself (compat layer): the first process
         # exits, a second window stays open, and Selenium reports
         # "session not created: Chrome instance exited".
-        self.close_running_edge()
-        self._clear_profile_locks()
+        self.close_running_edge(recover_orphan=True)
         if stop_event is not None and stop_event.is_set():
             raise RuntimeError("Run stopped before browser launch")
         time.sleep(0.4)
@@ -446,7 +443,7 @@ class DriverManager:
                 try:
                     proc = getattr(service, "process", None)
                     if proc and getattr(proc, "pid", None):
-                        self._driver_pids.add(int(proc.pid))
+                        self._driver_processes.append(proc)
                 except Exception:
                     pass
                 if stop_event is not None and stop_event.is_set():
@@ -567,9 +564,22 @@ class DriverManager:
             pass
         return _driver
 
-    def _clear_profile_locks(self):
-        """Drop Chromium singleton lock files left by a killed Edge process."""
+    def _managed_profile(self):
+        """Accept only a dedicated Edge profile within the app's account store."""
         if not self.profile_path:
+            return None
+        path = os.path.realpath(self.profile_path)
+        account = os.path.dirname(path)
+        accounts = os.path.realpath(os.path.join(APP_DIR, "accounts"))
+        if os.path.normcase(os.path.basename(path)) != os.path.normcase(
+            "EdgeProfile"
+        ) or os.path.normcase(os.path.dirname(account)) != os.path.normcase(accounts):
+            return None
+        return path
+
+    def _clear_profile_locks(self):
+        profile = self._managed_profile()
+        if not profile:
             return
         for name in (
             "SingletonLock",
@@ -577,208 +587,79 @@ class DriverManager:
             "SingletonCookie",
             "DevToolsActivePort",
         ):
-            path = os.path.join(self.profile_path, name)
             try:
-                os.remove(path)
+                os.remove(os.path.join(profile, name))
             except OSError:
                 pass
 
-    # CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP
-    # Breakaway matters: if AutoRewarder exits, the killer must outlive it.
-    _KILL_FLAGS = 0x08000000 | 0x01000000 | 0x00000200
-
     @staticmethod
-    def _edge_kill_powershell(profile=None, all_accounts=False):
-        if profile and not all_accounts:
-            needles = [profile]
-        else:
-            needles = ["--autorewarder-session", "EdgeProfile"]
-            if profile:
-                needles.insert(0, profile)
-        lines = [
-            "$needles = @("
-            + ", ".join("'" + n.replace("'", "''") + "'" for n in needles)
-            + ")",
-        ]
-        if all_accounts:
-            lines.append(
-                "Get-Process msedgedriver -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"
+    def _edge_command_patterns(profile):
+        path = re.escape(profile)
+        flag = "--user-data-dir="
+        return (
+            rf'(?:^|\s)(?:"{flag}{path}"|{flag}"{path}"|{flag}{path})(?=\s|$)',
+            r'(?:^|\s)(?:"--autorewarder-session"|--autorewarder-session)(?=\s|$)',
+        )
+
+    def _close_marked_profile(self, profile):
+        """Retire remnants only when both complete arguments identify this profile."""
+        path, marker = (
+            p.replace("'", "''") for p in self._edge_command_patterns(profile)
+        )
+        script = (
+            "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" "
+            "-ErrorAction SilentlyContinue | Where-Object { "
+            f"$_.CommandLine -match '{path}' -and $_.CommandLine -match '{marker}' "
+            "} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        )
+        try:
+            completed = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=6,
+                creationflags=0x08000000,
             )
-        lines += [
-            "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" -ErrorAction SilentlyContinue |",
-            "  Where-Object {",
-            "    $cl = $_.CommandLine; if (-not $cl) { return $false }",
-            "    foreach ($n in $needles) { if ($cl -like ('*' + $n + '*')) { return $true } }",
-            "    return $false",
-            "  } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
-        ]
-        return "\n".join(lines)
-
-    def _run_kill(self, args, wait=True, timeout=8):
-        flags = self._KILL_FLAGS
-        try:
-            if wait:
-                subprocess.run(
-                    args,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=timeout,
-                    creationflags=flags,
-                )
-            else:
-                subprocess.Popen(
-                    args,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=flags,
-                )
-        except Exception:
-            pass
-
-    def _collect_and_clear_tracked_pids(self):
-        """Return all tracked driver and native Edge PIDs and reset tracking state."""
-        pids = set()
-        active = getattr(self, "_active_driver", None)
-        self._active_driver = None
-        if active is not None:
-            try:
-                service = getattr(active, "service", None)
-                proc = getattr(service, "process", None)
-                pid = getattr(proc, "pid", None)
-                if pid:
-                    pids.add(int(pid))
-            except Exception:
-                pass
-        for pid in list(getattr(self, "_driver_pids", ()) or ()):
-            try:
-                pids.add(int(pid))
-            except Exception:
-                pass
-        try:
-            self._driver_pids.clear()
-        except Exception:
-            self._driver_pids = set()
-        for pid in list(getattr(self, "_native_pids", ()) or ()):
-            try:
-                pids.add(int(pid))
-            except Exception:
-                pass
-        self._native_pids = []
-        return pids
+            return completed.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
 
     def kill_now(self, wait=True):
-        """
-        Kill WebDriver and this profile's Edge, including the real foreground
-        Edge used for the 30-minute streak.
-
-        Defaults to wait=True so kills complete synchronously and never race
-        with a subsequent setup_driver() call for the next phase.
-        """
+        """Stop only browser/driver handles created by this manager."""
         self._killing = True
         try:
-            pids = self._collect_and_clear_tracked_pids()
-            if platform.system() == "Windows":
-                for pid in pids:
-                    self._run_kill(
-                        ["taskkill", "/F", "/PID", str(pid), "/T"],
-                        wait=wait,
-                        timeout=3,
-                    )
-                profile = ""
-                if self.profile_path:
-                    profile = os.path.abspath(self.profile_path)
-                    command = self._edge_kill_powershell(profile=profile)
-                    self._run_kill(
-                        [
-                            "powershell.exe",
-                            "-NoProfile",
-                            "-NonInteractive",
-                            "-Command",
-                            command,
-                        ],
-                        wait=wait,
-                        timeout=8,
-                    )
-            self._clear_profile_locks()
+            self.close_running_edge(settle=False, wait=wait)
         finally:
             self._killing = False
 
-    @classmethod
-    def kill_all_autorewarder_edge(cls, wait=True):
-        """Kill every Edge bound to AutoRewarder account profiles."""
-        if platform.system() != "Windows":
-            return
-        flags = cls._KILL_FLAGS
-        args_list = [
-            ["taskkill", "/F", "/IM", "msedgedriver.exe", "/T"],
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                cls._edge_kill_powershell(all_accounts=True),
-            ],
-        ]
-        for args in args_list:
+    def close_running_edge(self, settle=True, *, recover_orphan=False, wait=True):
+        """Close the owned session, optionally removing an exact marked orphan."""
+        active = self._active_driver
+        self._active_driver = None
+        processes = self._driver_processes + self._native_processes
+        self._driver_processes = []
+        self._native_processes = []
+        service = getattr(active, "service", None)
+        native_process = getattr(service, "process", None)
+        if native_process is not None:
+            processes.append(native_process)
+        processed = set()
+        for process in processes:
+            if id(process) in processed:
+                continue
+            processed.add(id(process))
             try:
-                if wait:
-                    subprocess.run(
-                        args,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=8,
-                        creationflags=flags,
-                    )
-                else:
-                    subprocess.Popen(
-                        args,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        creationflags=flags,
-                    )
-            except Exception:
+                if process.poll() is None:
+                    process.kill()
+                    if wait:
+                        process.wait(timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
                 pass
-
-    def close_running_edge(self, settle=True):
-        """Close orphaned Edge / WebDriver processes for this account."""
-        pids = self._collect_and_clear_tracked_pids()
-        if platform.system() != "Windows":
-            return 0
-
-        flags = 0x08000000
-        for pid in pids:
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/PID", str(pid), "/T"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=3,
-                    creationflags=flags,
-                )
-            except Exception:
-                pass
-
-        if self.profile_path:
-            profile = os.path.abspath(self.profile_path)
-            command = self._edge_kill_powershell(profile=profile)
-            try:
-                subprocess.run(
-                    [
-                        "powershell.exe",
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        command,
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=8,
-                    creationflags=flags,
-                )
-            except Exception:
-                pass
-        self._clear_profile_locks()
-        if settle:
+        profile = self._managed_profile()
+        if profile and platform.system() == "Windows" and (processes or recover_orphan):
+            if self._close_marked_profile(profile):
+                self._clear_profile_locks()
+        if settle and (processes or recover_orphan):
             time.sleep(0.35)
         return 0
 
@@ -806,12 +687,11 @@ class DriverManager:
         """
         from ..utils import wait_or_stop
 
-        if not self.profile_path:
-            raise RuntimeError("No account selected: cannot start Edge.")
+        if not self._managed_profile():
+            raise RuntimeError("Select an AutoRewarder account before opening Edge.")
         previous_foreground = self._foreground_window()
         port = int(port or self.debug_port())
-        self.close_running_edge()
-        self._clear_profile_locks()
+        self.close_running_edge(recover_orphan=True)
         if wait_or_stop(0.4, stop_event):
             raise RuntimeError("stopped")
         os.makedirs(self.profile_path, exist_ok=True)
@@ -852,7 +732,7 @@ class DriverManager:
             startupinfo=startupinfo,
         )
         try:
-            self._native_pids.append(proc.pid)
+            self._native_processes.append(proc)
         except Exception:
             pass
         if wait_or_stop(1.5, stop_event):

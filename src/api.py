@@ -498,10 +498,6 @@ class AutoRewarderAPI:
         except Exception as e:
             self._safe_log(f"[WARNING] Phone bridge failed to start: {e}")
 
-        if not self._driver_loader_thread_started:
-            self._driver_loader_thread_started = True
-            threading.Thread(target=self.load_driver_in_background, daemon=True).start()
-
     def start_points_refresh(self):
         """Keep points refresh explicit instead of launching idle Edge copies."""
         if self._points_refresh_thread_started:
@@ -1418,12 +1414,6 @@ class AutoRewarderAPI:
         try:
             if self.driver_manager is not None:
                 self.driver_manager.kill_now(wait=True)
-        except Exception:
-            pass
-        try:
-            from .emulator.driver import DriverManager
-
-            DriverManager.kill_all_autorewarder_edge(wait=True)
         except Exception:
             pass
         try:

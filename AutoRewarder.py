@@ -120,15 +120,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--from-login",
         action="store_true",
-        help="Launched by Windows sign-in: run leftover tasks, then quit",
+        help="Open the GUI at Windows sign-in without starting browser work",
     )
     args, _ = parser.parse_known_args()
 
-    # Scheduled and sign-in launches must never create a GUI window. The old
-    # --from-login path opened pywebview first and only then started the run,
-    # which stole focus from whatever the user was doing. The headless runner
-    # still needs --from-login to distinguish pending work from a timed task.
-    if args.headless or args.from_login:
+    # Only an explicitly scheduled or requested headless run starts the worker.
+    if args.headless:
         if args.headless:
             sys.argv.remove("--headless")
 
@@ -162,8 +159,6 @@ if __name__ == "__main__":
     from src.config import GUI_DIR, ASSETS_DIR
 
     api = AutoRewarderAPI()
-    if args.from_login:
-        api.enable_login_autorun()
     window = webview.create_window(
         title=_WINDOW_TITLE,
         url=os.path.join(GUI_DIR, "index.html"),
@@ -224,17 +219,6 @@ if __name__ == "__main__":
             # X means stop: don't leave Edge browsing after the window is gone.
             try:
                 api.stop()
-            except Exception:
-                pass
-            try:
-                if getattr(api, "driver_manager", None) is not None:
-                    api.driver_manager.kill_now(wait=False)
-            except Exception:
-                pass
-            try:
-                from src.emulator.driver import DriverManager
-
-                DriverManager.kill_all_autorewarder_edge(wait=False)
             except Exception:
                 pass
             try:

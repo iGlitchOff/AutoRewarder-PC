@@ -43,7 +43,7 @@ class LoginStartupTests(unittest.TestCase):
             "reasons": ["PC 12", "Mobile 7"],
         }
 
-        self.launch(api, "--from-login")
+        self.launch(api, "--headless", "--from-login")
 
         api.main.assert_called_once_with(12, 7, daily_only=False, run_context="login")
         api.account_manager.list.assert_not_called()
@@ -60,7 +60,7 @@ class LoginStartupTests(unittest.TestCase):
             "reasons": ["daily tasks"],
         }
 
-        self.launch(api, "--from-login")
+        self.launch(api, "--headless", "--from-login")
 
         api.main.assert_called_once_with(0, 0, daily_only=True, run_context="login")
 
@@ -70,7 +70,7 @@ class LoginStartupTests(unittest.TestCase):
         api.account_manager.list.return_value = []
         api._remaining_work.return_value = {"pending": False}
 
-        self.launch(api, "--from-login")
+        self.launch(api, "--headless", "--from-login")
 
         api._remaining_work.assert_called_once_with()
         api.main.assert_not_called()

@@ -328,16 +328,19 @@ def main():
 
     api = _create_headless_api()
 
-    if args.from_login:
-        try:
+    try:
+        if args.from_login:
             api._login_autorun()
-        finally:
-            try:
-                api.shutdown()
-            except Exception as exc:
-                console_log(f"[WARNING] Shutdown error: {exc}")
-        return
+        else:
+            _run_selected_accounts(api, args)
+    finally:
+        try:
+            api.shutdown()
+        except Exception as exc:
+            console_log(f"[WARNING] Shutdown error: {exc}")
 
+
+def _run_selected_accounts(api, args):
     accounts = api.account_manager.list()
     if not accounts:
         console_log("No accounts configured. Nothing to do.")
@@ -364,11 +367,6 @@ def main():
     if not ran_any:
         console_log("No schedules matched today.")
 
-    try:
-        api.shutdown()
-    except Exception as e:
-        console_log(f"[WARNING] Shutdown error: {e}")
-
 
 if __name__ == "__main__":
     try:
@@ -376,10 +374,4 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         console_log("Interrupted by user; exiting.")
     finally:
-        try:
-            from src.emulator.driver import DriverManager
-
-            DriverManager.kill_all_autorewarder_edge(wait=True)
-        except Exception:
-            pass
         sys.exit(0)
