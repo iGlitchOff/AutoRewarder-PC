@@ -24,6 +24,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime
 from functools import wraps
+from urllib.parse import urlsplit
 
 # Microsoft Rewards awards roughly these points per item. Used ONLY for the
 # estimated-points figure shown when no real balance has been scraped yet;
@@ -120,15 +121,16 @@ return (function () {
 """
 
 
-def _fetch_api_userinfo_balance(driver):
+def _fetch_api_userinfo_balance(driver, timeout=12):
     """Fetch authoritative availablePoints and counters from /api/getuserinfo."""
     if driver is None:
         return None
     try:
         url = str(getattr(driver, "current_url", "") or "").lower()
-        if "rewards.bing.com" not in url:
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.hostname != "rewards.bing.com":
             return None
-        driver.set_script_timeout(12)
+        driver.set_script_timeout(timeout)
         data = driver.execute_async_script("""
             const done = arguments[0];
             fetch('/api/getuserinfo?type=1&_=' + Date.now(), {
@@ -156,12 +158,12 @@ def _fetch_api_userinfo_balance(driver):
     return None
 
 
-def scrape_points_balance_debug(driver):
+def scrape_points_balance_debug(driver, *, include_api=True, api_timeout=12):
     """
     Run the balance-scraping logic, preferring the authoritative
     /api/getuserinfo endpoint on rewards.bing.com and validating DOM fallback.
     """
-    api_res = _fetch_api_userinfo_balance(driver)
+    api_res = _fetch_api_userinfo_balance(driver, api_timeout) if include_api else None
     if api_res is not None:
         try:
             api_res["url"] = driver.current_url

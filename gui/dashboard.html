@@ -540,11 +540,13 @@
       status.hidden = !message;
     }
 
+    let refresh_request = null;
     function do_refresh_balance() {
+      if (refresh_request) return refresh_request;
       if (!window.pywebview || !pywebview.api || !pywebview.api.refresh_balance) return;
       set_refresh_status('');
       set_refresh_busy(true);
-      return pywebview.api.refresh_balance().then(function (res) {
+      refresh_request = pywebview.api.refresh_balance().then(function (res) {
         if (res && res.ok) {
           hide_diag();
           pywebview.api.get_stats().then(render_current_stats);
@@ -557,8 +559,10 @@
         set_refresh_status(t('refresh_failed'));
         console.error('refresh_balance failed:', err);
       }).finally(function () {
+        refresh_request = null;
         set_refresh_busy(false);
       });
+      return refresh_request;
     }
 
     window.addEventListener('pywebviewready', function () {
@@ -607,6 +611,10 @@
 
       pywebview.api.get_stats().then(function (stats) {
         render_current_stats(stats);
+        // Opening this panel requests one fresh read, not a background polling loop.
+        if (stats && stats.account && stats.account.first_setup_done) {
+          do_refresh_balance();
+        }
         // Re-render the chart whenever its true width is known/changes. This
         // fires once right after layout (correcting any 0/tiny first-paint
         // measurement) and on every window resize, so the visible day count

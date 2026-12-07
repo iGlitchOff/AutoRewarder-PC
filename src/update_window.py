@@ -13,31 +13,57 @@ def normalize_updater_theme(value):
     return value if isinstance(value, str) and value in UPDATER_BACKGROUNDS else "gray"
 
 
-def _round_window(window):
+def _prepare_native_window(window, theme):
+    """Add a Windows drag strip without waiting for the browser bridge."""
     form = window.native
-    if os.name != "nt" or form is None:
+    if os.name != "nt" or form is None or form.IsDisposed:
         return
-    gdi = ctypes.windll.gdi32
-    user = ctypes.windll.user32
-    gdi.CreateRoundRectRgn.restype = wintypes.HANDLE
-    user.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
-    user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-    gdi.DeleteObject.argtypes = [wintypes.HANDLE]
-    handle = form.Handle.ToInt64()
-    bounds = wintypes.RECT()
-    if not user.GetWindowRect(handle, ctypes.byref(bounds)):
-        return
-    diameter = round(36 * getattr(form, "DeviceDpi", 96) / 96)
-    shape = gdi.CreateRoundRectRgn(
-        0,
-        0,
-        bounds.right - bounds.left + 1,
-        bounds.bottom - bounds.top + 1,
-        diameter,
-        diameter,
+
+    from System import Action  # type: ignore[import-not-found]
+    from System.Drawing import ColorTranslator  # type: ignore[import-not-found]
+    from System.Windows.Forms import (  # type: ignore[import-not-found]
+        Cursors,
+        DockStyle,
+        MouseButtons,
+        Panel,
     )
-    if shape and not user.SetWindowRgn(handle, shape, True):
-        gdi.DeleteObject(shape)
+
+    def install():
+        if form.IsDisposed or form.Controls.ContainsKey("AutoRewarderDragStrip"):
+            return
+        try:
+            pref = ctypes.c_int(3)  # DWMWCP_ROUNDSMALL
+            dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
+            dwm.argtypes = [
+                wintypes.HWND,
+                wintypes.DWORD,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+            ]
+            dwm(form.Handle.ToInt64(), 33, ctypes.byref(pref), ctypes.sizeof(pref))
+        except (AttributeError, OSError):
+            pass  # Opaque rectangular fallback, without WebView clipping.
+
+        strip = Panel()
+        strip.Name = "AutoRewarderDragStrip"
+        strip.AccessibleName = "Move AutoRewarder Update"
+        strip.Height = max(12, round(12 * getattr(form, "DeviceDpi", 96) / 96))
+        strip.BackColor = ColorTranslator.FromHtml(UPDATER_BACKGROUNDS[theme])
+        strip.Dock = DockStyle.Top
+        strip.Cursor = Cursors.SizeAll
+
+        def on_mouse_down(_sender, event):
+            if event.Button == MouseButtons.Left:
+                _start_native_drag(window)
+
+        strip.MouseDown += on_mouse_down
+        form.Controls.Add(strip)
+        strip.SendToBack()
+
+    if form.InvokeRequired:
+        form.BeginInvoke(Action(install))
+    else:
+        install()
 
 
 def _start_native_drag(window):
@@ -70,32 +96,38 @@ def _start_native_drag(window):
         # WM_NCLBUTTONDOWN with HTCAPTION lets Windows take over the drag.
         user.SendMessageW(form.Handle.ToInt64(), 0x00A1, 2, screen_position)
 
-    form.BeginInvoke(Action(begin))
+    if form.InvokeRequired:
+        form.BeginInvoke(Action(begin))
+    else:
+        begin()
 
 
 def create_update_window(webview, api, theme):
+    theme = normalize_updater_theme(theme)
     window = webview.create_window(
         "AutoRewarder Update",
         os.path.join(GUI_DIR, "updater.html"),
         js_api=api,
         width=328,
-        height=320,
+        height=332,
         resizable=False,
         frameless=True,
         easy_drag=False,
         draggable=False,
         on_top=True,
         shadow=False,
-        background_color=UPDATER_BACKGROUNDS[normalize_updater_theme(theme)],
+        background_color=UPDATER_BACKGROUNDS[theme],
     )
 
     def start_updater_drag():
         _start_native_drag(window)
 
     window.expose(start_updater_drag)
-    window.events.before_show += _round_window
-    # A second window created by an already-running WebView can be shown
-    # before create_window returns. Apply its region now too.
+
+    def prepare_window():
+        _prepare_native_window(window, theme)
+
+    window.events.before_show += prepare_window
     if window.events.before_show.is_set():
-        _round_window(window)
+        prepare_window()
     return window

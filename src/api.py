@@ -210,6 +210,7 @@ class AutoRewarderAPI:
         # Per-run stats accumulators, reset at the start of every main() call.
         self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
         self._last_scraped_balance = None
+        self._live_balance_snapshot = None
         # Whether the Daily Set / visual search already ran in this main() call.
         # A "Force …" setting is persistent, so without these the PC batches of
         # an advanced schedule would each redo the task (and re-upload an image).
@@ -2820,6 +2821,13 @@ class AutoRewarderAPI:
         if manager.stats_file != stats_path(account_id):
             return None
         data = self._with_inflight_stats(manager.get_stats())
+        snapshot = getattr(self, "_live_balance_snapshot", None)
+        if snapshot and snapshot[0] is manager and self._run_lock.locked():
+            data["balance"] = {
+                **data["balance"],
+                "current": snapshot[1],
+                "updated_at": snapshot[2],
+            }
 
         balance = data["balance"]["current"]
         last = data["last_session"]
@@ -3385,58 +3393,55 @@ class AutoRewarderAPI:
                 return {"ok": False, "error": "open_failed"}
         return {"ok": True, "url": url}
 
-    def _fetch_balance_with_driver(self, driver, attempts=8):
-        """
-        Navigate the given driver to the rewards dashboard and poll for the
-        points balance. Polls because the rewards counter is an Angular SPA
-        that hydrates / animates a moment after the page loads.
-
-        Args:
-            driver: an open Selenium WebDriver bound to a logged-in profile.
-            attempts (int): how many times to re-check before giving up.
-
-        Returns:
-            int | None: the scraped balance, or None if it never appeared.
-        """
-        # Cap the page load so a stuck/headless navigation can't hang forever
-        # (which would leave the browser open with nothing to read). On timeout
-        # we still try to scrape whatever rendered.
+    def _fetch_balance_with_driver(self, driver, attempts=6):
+        """Read the loaded site immediately, without repeatedly hitting the balance API."""
         from selenium.common.exceptions import TimeoutException
 
-        try:
-            driver.set_page_load_timeout(30)
-        except Exception:
-            pass
-
-        # Try the dashboard root first (legacy dashboard + the new dashboard when
-        # migrated accounts are redirected there), then the explicit /dashboard
-        # path used by the new Next.js app in case the root doesn't render it.
-        urls = ["https://rewards.bing.com", "https://rewards.bing.com/dashboard"]
-
-        attempts = max(1, attempts)
+        deadline = time.monotonic() + 8
         self._last_balance_debug = {}
-
-        for url in urls:
+        for url in ("https://rewards.bing.com", "https://rewards.bing.com/dashboard"):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.25:
+                break
             try:
+                driver.set_page_load_timeout(min(4, remaining))
                 driver.get(url)
             except TimeoutException:
-                pass  # scrape whatever managed to render
-            except Exception as e:
-                self._last_balance_debug = {"error": str(e)[:120], "url": url}
+                pass
+            except Exception as err:
+                self._last_balance_debug = {"error": str(err)[:120], "url": url}
                 continue
 
-            # Give the SPA a beat to mount before the first read.
-            time.sleep(2.5)
-
-            for _ in range(attempts):
-                info = scrape_points_balance_debug(driver)
+            for index in range(max(1, min(6, attempts))):
+                info = scrape_points_balance_debug(driver, include_api=False)
                 self._last_balance_debug = info
                 value = info.get("value")
-                if isinstance(value, int) and value >= 0:
-                    # No log here — the caller emits a single user-facing line, so
-                    # a scrape+update pair doesn't read as a duplicate.
+                if type(value) is int and value >= 0:
                     return value
-                time.sleep(1.5)
+                if (
+                    index + 1 >= max(1, min(6, attempts))
+                    or time.monotonic() + 0.2 >= deadline
+                ):
+                    break
+                time.sleep(0.2)
+
+            # If the root already redirected onto the dashboard, do not navigate there twice.
+            try:
+                if (
+                    str(driver.current_url).split("?", 1)[0].rstrip("/")
+                    == "https://rewards.bing.com/dashboard"
+                ):
+                    break
+            except Exception:
+                pass
+
+        remaining = deadline - time.monotonic()
+        if remaining > 0.25:
+            info = scrape_points_balance_debug(driver, api_timeout=min(2.5, remaining))
+            self._last_balance_debug = info
+            value = info.get("value")
+            if type(value) is int and value >= 0:
+                return value
 
         # Not found on any URL. Surface the diagnostic to the activity feed so a
         # failure can be debugged from the logs (which page did we land on, what
@@ -3833,6 +3838,7 @@ class AutoRewarderAPI:
         # these; _record_session_stats() folds them into stats.json at the end.
         self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
         self._last_scraped_balance = None
+        self._live_balance_snapshot = None
         self._daily_set_attempted = False
         self._visual_search_attempted = False
 
@@ -3971,8 +3977,18 @@ class AutoRewarderAPI:
             value = scrape_points_balance(self._driver, self.log)
         except Exception:
             value = None
-        if value is not None:
+        if type(value) is int and value >= 0:
+            changed = (
+                self._last_scraped_balance != value or not self._live_balance_snapshot
+            )
             self._last_scraped_balance = value
+            if changed:
+                self._live_balance_snapshot = (
+                    self.stats,
+                    value,
+                    datetime.now().isoformat(timespec="seconds"),
+                )
+                self._notify_stats_refresh()
 
     def _record_session_stats(self):
         """
