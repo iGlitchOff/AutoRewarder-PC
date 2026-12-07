@@ -17,9 +17,13 @@ Persistence mirrors HistoryManager: atomic temp-file writes and graceful
 recovery (back up + reset) when the JSON file is unreadable.
 """
 
-import os
 import json
+import os
+import tempfile
+import time
+from contextlib import contextmanager
 from datetime import datetime
+from functools import wraps
 
 # Microsoft Rewards awards roughly these points per item. Used ONLY for the
 # estimated-points figure shown when no real balance has been scraped yet;
@@ -217,6 +221,15 @@ def scrape_points_balance(driver, logger=None):
     return None
 
 
+def _serialized_stats(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._file_lock():
+            return method(self, *args, **kwargs)
+
+    return wrapped
+
+
 class StatsManager:
     """
     Manages the statistics file for a single account. Each instance is bound to
@@ -333,7 +346,54 @@ class StatsManager:
             merged["daily"] = self._trim_daily(self._daily_from_runs(data["runs"]))
         return merged
 
+    @contextmanager
+    def _file_lock(self):
+        """Serialize account stats across the GUI, scheduler, and companion."""
+        directory = os.path.dirname(os.path.abspath(self.stats_file))
+        os.makedirs(directory, exist_ok=True)
+        with open(self.stats_file + ".lock", "a+b") as lock:
+            if os.name == "nt":
+                import msvcrt
+
+                def acquire():
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+
+                def release():
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+
+            else:
+                import fcntl
+
+                def acquire():
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+                def release():
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    acquire()
+                    break
+                except OSError as err:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            "Statistics storage is temporarily busy."
+                        ) from err
+                    time.sleep(0.02)
+            try:
+                yield
+            finally:
+                release()
+
+    @_serialized_stats
     def get_stats(self):
+        """Read one consistent snapshot of statistics for this account."""
+        return self._read_locked()
+
+    def _read_locked(self):
         """
         Retrieve the statistics from the JSON file. Returns a fresh default
         structure if the file is missing; recovers (back up + reset) if it is
@@ -357,16 +417,33 @@ class StatsManager:
                 os.remove(backup_path)
             os.replace(self.stats_file, backup_path)
             fresh = self._default()
-            self.save_stats(fresh)
+            self._save_locked(fresh)
             return fresh
 
+    @_serialized_stats
     def save_stats(self, data):
-        """Save the statistics to the JSON file atomically via a temp file."""
-        os.makedirs(os.path.dirname(self.stats_file), exist_ok=True)
-        temp_file = self.stats_file + ".tmp"
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(data, file, indent=4)
-        os.replace(temp_file, self.stats_file)
+        """Save a complete snapshot to disk."""
+        self._save_locked(data)
+
+    def _save_locked(self, data):
+        directory = os.path.dirname(os.path.abspath(self.stats_file))
+        temp_file = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=directory,
+                prefix=".stats-",
+                delete=False,
+            ) as file:
+                temp_file = file.name
+                json.dump(data, file, indent=4)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temp_file, self.stats_file)
+        finally:
+            if temp_file and os.path.exists(temp_file):
+                os.unlink(temp_file)
 
     def _ensure_day_start_balance(self, stats, new_balance):
         """Remember the first known balance of the local day.
@@ -399,6 +476,7 @@ class StatsManager:
                 0, int(bucket["end_balance"]) - int(bucket["start_balance"])
             )
 
+    @_serialized_stats
     def update_balance(self, balance):
         """
         Update only the real points balance, without recording any activity or
@@ -412,10 +490,10 @@ class StatsManager:
             dict: the updated stats structure (also persisted to disk).
         """
         if balance is None:
-            return self.get_stats()
+            return self._read_locked()
 
         balance = int(balance)
-        stats = self.get_stats()
+        stats = self._read_locked()
         prior = stats["balance"].get("current")
         # Reject bogus 0 scrape if user already had a real positive balance
         if balance == 0 and isinstance(prior, int) and prior > 50:
@@ -425,9 +503,10 @@ class StatsManager:
         stats["balance"]["current"] = balance
         stats["balance"]["updated_at"] = datetime.now().isoformat(timespec="seconds")
         stats["daily"] = self._trim_daily(stats["daily"])
-        self.save_stats(stats)
+        self._save_locked(stats)
         return stats
 
+    @_serialized_stats
     def reset_stats(self, scope="chart"):
         """
         Reset statistics according to the user-selected scope:
@@ -437,7 +516,7 @@ class StatsManager:
         - 'all': Reset chart, today, lifetime, and last_session while keeping current balance as baseline.
         """
         scope = str(scope or "chart").strip().lower()
-        stats = self.get_stats()
+        stats = self._read_locked()
         current_bal = stats.get("balance", {}).get("current")
         now_iso = datetime.now().isoformat(timespec="seconds")
         today = now_iso[:10]
@@ -464,9 +543,10 @@ class StatsManager:
                     "updated_at": now_iso,
                 }
 
-        self.save_stats(stats)
+        self._save_locked(stats)
         return stats
 
+    @_serialized_stats
     def record_session(
         self,
         pc_searches=0,
@@ -520,9 +600,9 @@ class StatsManager:
             and edge == 0
             and (balance is None)
         ):
-            return self.get_stats()
+            return self._read_locked()
 
-        stats = self.get_stats()
+        stats = self._read_locked()
         phone_pts = (checkin * 5) + (news * 3)
         session_estimate = (
             pc * POINTS_PER_SEARCH
@@ -598,16 +678,17 @@ class StatsManager:
             )
         stats["daily"] = self._trim_daily(stats["daily"])
 
-        self.save_stats(stats)
+        self._save_locked(stats)
         return stats
 
+    @_serialized_stats
     def record_phone_activity(self, kind, points_gained=0, count=1, new_balance=None):
         """
         Record mobile companion activity (Check-in, Read-to-Earn News, Daily Set)
         directly into today's chart bucket and lifetime totals so phone points
         immediately appear on the PC dashboard chart and 'Earned today' tile.
         """
-        stats = self.get_stats()
+        stats = self._read_locked()
         now_iso = datetime.now().isoformat(timespec="seconds")
         today = now_iso[:10]
         bucket = stats["daily"].setdefault(
@@ -704,5 +785,5 @@ class StatsManager:
 
         stats["last_session"]["ended_at"] = now_iso
         stats["daily"] = self._trim_daily(stats["daily"])
-        self.save_stats(stats)
+        self._save_locked(stats)
         return stats
