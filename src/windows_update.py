@@ -41,8 +41,19 @@ def package_directory(root, target):
     source = payloads[0]
     if not (source / UPDATER_NAME).is_file():
         raise ValueError(f"The update is missing {UPDATER_NAME}.")
-    if filename == NORMAL_NAME and not (source / "_internal").is_dir():
-        raise ValueError("The update is missing the Windows runtime folder.")
+    if filename == NORMAL_NAME:
+        runtime = source / "_internal"
+        if not runtime.is_dir():
+            raise ValueError("The update is missing the Windows runtime folder.")
+        library = runtime / "base_library.zip"
+        interpreter = any(
+            dll.is_file() and dll.stat().st_size > 0
+            for dll in runtime.glob("python*.dll")
+            if dll.stem.removeprefix("python").isdigit()
+            and len(dll.stem.removeprefix("python")) >= 2
+        )
+        if not library.is_file() or library.stat().st_size == 0 or not interpreter:
+            raise ValueError("The update is missing required Windows runtime files.")
     return source, filename
 
 
