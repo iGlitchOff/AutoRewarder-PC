@@ -150,13 +150,6 @@
     </div>
   </main>
   <script>
-    document.querySelector(".card").addEventListener("mousedown", function (event) {
-      if (event.button !== 0 || event.target.closest("button")) return;
-      const startDrag = window.pywebview?.api?.start_updater_drag;
-      if (!startDrag) return;
-      event.preventDefault();
-      startDrag();
-    });
 
     const COPY = {
       en: { closing: "Preparing the update…", downloading: "Downloading…", installing: "Checking the package…", replacing: "Installing the update…", finished: "Opening AutoRewarder…", detail: "AutoRewarder will reopen automatically.", error: "The update could not be installed.", retry: "Retry", abort: "Cancel" },

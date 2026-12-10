@@ -16,9 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-import webview
-
-from src.config import ASSETS_DIR
+from src.config import APP_DIR, ASSETS_DIR
 from src.update_window import create_update_window, normalize_updater_theme
 from src.utils import (
     download_release_asset,
@@ -132,6 +130,8 @@ class UpdaterAPI:
 
     def _progress(self, stage, value=None, detail=None):
         if not self.window:
+            if detail and stage == "error":
+                logging.error("%s", detail)
             return
         try:
             self.window.evaluate_js(
@@ -235,6 +235,24 @@ def main():
     parser.add_argument("--automatic", action="store_true")
     args = parser.parse_args()
     api = UpdaterAPI(args)
+    if args.automatic:
+        # A verified package is already staged. No WebView, JS bridge,
+        # native drag hooks or tray are needed for an unattended update.
+        logging.basicConfig(filename=Path(APP_DIR) / "desktop-updater.log",
+                            level=logging.INFO, encoding="utf-8",
+                            format="%(asctime)s %(levelname)s %(message)s")
+        if not args.package or not Path(args.package).is_file():
+            logging.error("Staged update package is missing.")
+            api._resume_previous()
+            return
+        logging.info("Applying background update: %s", args.asset)
+        api._run()
+        if api.can_close:
+            logging.info("Background update finished; AutoRewarder relaunched.")
+        return
+
+    import webview
+
     window = create_update_window(webview, api, args.theme)
     api.window = window
     _install_updater_tray(api)
