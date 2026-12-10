@@ -3,6 +3,7 @@
 import ctypes
 import hashlib
 import os
+import re
 import shutil
 from ctypes import wintypes
 from contextlib import contextmanager
@@ -11,6 +12,24 @@ from pathlib import Path
 UPDATER_NAME = "AutoRewarder-Updater.exe"
 PORTABLE_NAME = "AutoRewarder-Portable.exe"
 NORMAL_NAME = "AutoRewarder.exe"
+
+
+def automatic_asset(releases, version, portable):
+    """Only a newer, exact-edition production package with a published digest."""
+    current = tuple(map(int, version.split(".")))
+    edition = ".Portable" if portable else ""
+    for release in releases:
+        if release.get("kind") != "custom":
+            continue
+        tag = release.get("tag", "")
+        match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+        if not match or tuple(map(int, match.groups())) <= current:
+            continue
+        expected = f"AutoRewarder.Windows{edition}.{tag}.zip"
+        digest = re.fullmatch(r"sha256:([a-f0-9]{64})", release.get("digest", ""))
+        if release.get("asset_name") == expected and digest and release.get("download_url"):
+            return tag, release["download_url"], expected, digest[1]
+    return None
 
 
 def installed_helper_matches(helper, assets):

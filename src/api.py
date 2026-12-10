@@ -42,10 +42,13 @@ from .utils import (
     download_release_asset,
     extract_release_package,
     github_latest_release,
+    is_portable_install,
     release_is_newer,
     wait_or_stop,
 )
-from .windows_update import UPDATER_NAME, installed_helper_matches, package_directory
+from .windows_update import (
+    UPDATER_NAME, automatic_asset, installed_helper_matches, package_directory,
+)
 from .update_window import create_update_window, normalize_updater_theme
 from .accounts import (
     AccountManager,
@@ -153,6 +156,7 @@ class AutoRewarderAPI:
         self._update_launched = False
         self._driver_loader_thread_started = False
         self._update_check_started = False
+        self._update_notice = None
         # Single-instance secondary windows: reused (and reloaded) instead of
         # stacking a new window on every open, which can leave the webview
         # backend rendering a blank window after a few opens.
@@ -703,11 +707,84 @@ class AutoRewarderAPI:
         return x, y
 
     def start_update_check(self):
-        """Start a one-time background update check."""
+        """Check immediately after opening and periodically while open."""
         if self._update_check_started:
             return
         self._update_check_started = True
-        threading.Thread(target=self.run_update_check, daemon=True).start()
+        threading.Thread(target=self._update_loop, daemon=True, name="auto-update").start()
+
+    def _update_loop(self):
+        automatic = sys.platform == "win32" and getattr(sys, "frozen", False)
+        while not self._update_launched:
+            if automatic:
+                try:
+                    release = github_latest_release(REPO, logger=self.log)
+                    if release:
+                        release["kind"] = "custom"
+                        release["newer"] = release_is_newer(release["tag"], CURRENT_VERSION)
+                        if self._try_automatic_update(release):
+                            return
+                        if release != self._update_notice:
+                            self._update_notice = release
+                            self._show_update_result({
+                                "ok": True, "current": CURRENT_VERSION, "releases": [release],
+                            })
+                except Exception as exc:
+                    self._safe_log(f"[WARNING] Automatic update skipped: {exc}")
+            else:
+                self.run_update_check()
+                return
+            time.sleep(300)
+
+    def _try_automatic_update(self, release):
+        asset = automatic_asset([release], CURRENT_VERSION, is_portable_install())
+        if not asset or self._from_login:
+            return False
+        tag, url, name, digest = asset
+        target = Path(sys.executable)
+        helper = target.parent / UPDATER_NAME
+        if self.is_driver_loading or not installed_helper_matches(helper, ASSETS_DIR):
+            return False
+        try:
+            with tempfile.NamedTemporaryFile(dir=target.parent):
+                pass
+        except OSError:
+            # Never pop UAC for an unsolicited background update.
+            return False
+
+        attempt = Path(APP_DIR) / f"automatic-update-{CURRENT_VERSION}.json"
+        try:
+            state = json.loads(attempt.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        if state.get("tag") == tag and 0 <= time.time() - state.get("time", 0) < 1800:
+            return False
+        if not self._run_lock.acquire(blocking=False):
+            return False
+        self._run_lock.release()
+
+        package = ""
+        handed_off = False
+        try:
+            package = download_release_asset(url, name, sha256=digest)
+            if not self._run_lock.acquire(blocking=False):
+                return False
+            try:
+                if self.is_driver_loading or self._update_launched:
+                    return False
+                # Record before handoff so a rollback cannot cause a restart loop.
+                attempt.write_text(json.dumps({"tag": tag, "time": time.time()}), encoding="utf-8")
+                result = self._launch_windows_updater(
+                    helper, url, name, package, automatic=True,
+                )
+                handed_off = bool(result.get("ok"))
+                return handed_off
+            finally:
+                if not handed_off:
+                    self._run_lock.release()
+        finally:
+            if package and not handed_off:
+                shutil.rmtree(Path(package).parent, ignore_errors=True)
 
     def run_update_check(self):
         """Check both upstream and custom releases and notify the UI."""
@@ -716,6 +793,9 @@ class AutoRewarderAPI:
         except Exception as e:
             self.log(f"[ERROR] Error checking for updates: {e}")
             return
+        self._show_update_result(result)
+
+    def _show_update_result(self, result):
         if not self._webview_window:
             return
         try:
@@ -812,7 +892,7 @@ class AutoRewarderAPI:
         """Support desktop windows still calling the earlier download entry point."""
         return self.open_update_window(url, asset_name)
 
-    def _launch_windows_updater(self, source, url, asset_name, package=""):
+    def _launch_windows_updater(self, source, url, asset_name, package="", *, automatic=False):
         with self._update_launch_lock:
             if self._update_launched:
                 return {"ok": True, "external": True}
@@ -842,12 +922,16 @@ class AutoRewarderAPI:
             ]
             if package:
                 args.extend(["--package", package])
+            if automatic:
+                args.append("--automatic")
 
             target_dir = os.path.dirname(sys.executable)
             try:
                 with tempfile.NamedTemporaryFile(dir=target_dir):
                     pass
             except PermissionError:
+                if automatic:
+                    return {"ok": False, "error": "The installation needs administrator access."}
                 shell_execute = ctypes.windll.shell32.ShellExecuteW
                 shell_execute.restype = ctypes.c_void_p
                 result = shell_execute(

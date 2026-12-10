@@ -1,5 +1,7 @@
 """Shared utility helpers for AutoRewarder."""
 
+import hashlib
+import hmac
 import re
 import time
 import random
@@ -102,6 +104,7 @@ def github_latest_release(repo, logger=None):
             "url": data.get("html_url") or f"https://github.com/{repo}/releases/latest",
             "download_url": (asset or {}).get("browser_download_url") or "",
             "asset_name": (asset or {}).get("name") or "",
+            "digest": (asset or {}).get("digest") or "",
         }
     except Exception as exc:
         if logger:
@@ -109,7 +112,7 @@ def github_latest_release(repo, logger=None):
         return None
 
 
-def download_release_asset(url, asset_name, logger=None, progress=None):
+def download_release_asset(url, asset_name, logger=None, progress=None, sha256=None):
     """Download a GitHub release package into a private temporary folder."""
     safe_name = os.path.basename(str(asset_name or "")).strip()
     if not safe_name or not safe_name.lower().endswith(".zip"):
@@ -127,6 +130,9 @@ def download_release_asset(url, asset_name, logger=None, progress=None):
     ):
         raise ValueError("La URL no corresponde a un ZIP oficial de AutoRewarder PC.")
 
+    if sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise ValueError("The release is missing a valid SHA-256 digest.")
+    digest = hashlib.sha256() if sha256 is not None else None
     folder = tempfile.mkdtemp(prefix="AutoRewarder-update-")
     target = os.path.join(folder, safe_name)
     try:
@@ -148,8 +154,12 @@ def download_release_asset(url, asset_name, logger=None, progress=None):
                     if chunk:
                         output.write(chunk)
                         downloaded += len(chunk)
+                        if digest is not None:
+                            digest.update(chunk)
                         if progress:
                             progress(downloaded, total)
+        if digest is not None and not hmac.compare_digest(digest.hexdigest(), sha256):
+            raise ValueError("The download does not match the release SHA-256 digest.")
         if total and downloaded != total:
             raise ValueError("Incomplete release download.")
         if os.path.getsize(target) < 1024 * 1024:

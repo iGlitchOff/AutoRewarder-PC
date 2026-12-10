@@ -417,3 +417,8 @@ A: Currently, the pre-built installer and standalone executable are only availab
 **Version**: 4.4.0
 
 Enjoy using AutoRewarder! 🎉
+
+
+### Automatic Windows updates
+
+The Windows desktop app checks for a new stable build on launch and every five minutes while open. In a writable installation (for example, a ZIP extracted under your user profile), it verifies the GitHub SHA-256 digest and applies the update while no run is active. Installations under Program Files still show an update notice if Windows requires administrator approval. Accounts and history stay in their existing data folder.

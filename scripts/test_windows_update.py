@@ -10,6 +10,7 @@ from src.windows_update import (
     PORTABLE_NAME,
     UPDATER_NAME,
     WindowsUpdate,
+    automatic_asset,
     package_directory,
 )
 
@@ -67,3 +68,15 @@ class WindowsUpdateTests(TestCase):
         self.assertEqual(target.read_bytes(), b"old app")
         self.assertEqual((self.install / UPDATER_NAME).read_bytes(), b"old helper")
         self.assertEqual(settings.read_bytes(), b"keep")
+
+
+class AutomaticAssetTests(TestCase):
+    def test_selects_only_new_stable_release_for_this_installation(self):
+        normal = dict(kind="custom", tag="v4.5.14", digest="sha256:" + "a"*64,
+                      asset_name="AutoRewarder.Windows.v4.5.14.zip", download_url="url")
+        self.assertEqual(automatic_asset([normal], "4.5.13", False),
+                         ("v4.5.14", "url", normal["asset_name"], "a"*64))
+        self.assertIsNone(automatic_asset([normal], "4.5.14", False))
+        self.assertIsNone(automatic_asset([normal], "4.5.13", True))
+        for change in ({"digest": ""}, {"kind": "original"}, {"tag": "v4.5.14-beta"}):
+            self.assertIsNone(automatic_asset([normal | change], "4.5.13", False))

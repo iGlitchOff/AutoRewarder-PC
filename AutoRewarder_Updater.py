@@ -189,6 +189,9 @@ class UpdaterAPI:
 
         if isinstance(error, InterruptedError):
             self._resume_previous()
+        elif error is not None and self.args.automatic:
+            logging.error("Automatic update failed: %s", error)
+            self._resume_previous()
         elif error is not None:
             with self._lock:
                 self._worker = None
@@ -229,6 +232,7 @@ def main():
     parser.add_argument("--target", required=True)
     parser.add_argument("--package", default="")
     parser.add_argument("--theme", default="gray")
+    parser.add_argument("--automatic", action="store_true")
     args = parser.parse_args()
     api = UpdaterAPI(args)
     window = create_update_window(webview, api, args.theme)
