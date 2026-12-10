@@ -2646,7 +2646,7 @@ class AutoRewarderAPI:
         """
         try:
             self.account_manager.rename(account_id, new_label)
-        except ValueError as e:
+        except (ValueError, OSError) as e:
             self.log(f"[ERROR] {e}")
             return False
         self._broadcast_account_ui()
@@ -2678,7 +2678,7 @@ class AutoRewarderAPI:
 
         try:
             self.account_manager.delete(account_id)
-        except ValueError as e:
+        except (ValueError, OSError) as e:
             self.log(f"[ERROR] {e}")
             return False
 

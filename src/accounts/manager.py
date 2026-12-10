@@ -9,6 +9,7 @@ currently-selected account is tracked in global settings.
 import json
 import os
 import shutil
+import tempfile
 import uuid
 from datetime import datetime
 
@@ -56,24 +57,48 @@ class AccountManager:
 
     # ---- Index I/O ----------------------------------------------------
 
-    def _read_index(self):
-        """Load the accounts index list from disk."""
-        if not os.path.exists(ACCOUNTS_INDEX_PATH):
-            return []
+    def _read_index(self, *, for_update=False):
+        """Never treat unreadable records as an empty index during a write."""
         try:
             with open(ACCOUNTS_INDEX_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return data if isinstance(data, list) else []
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+            if not isinstance(data, list) or any(
+                not isinstance(entry, dict) or not entry.get("id") for entry in data
+            ):
+                raise ValueError("Invalid accounts index")
+            return data
+        except FileNotFoundError:
+            return []
+        except (ValueError, OSError) as exc:
+            if for_update:
+                raise OSError("Could not read the existing accounts index") from exc
+            self._log(f"[WARNING] Could not read the accounts index: {exc}")
             return []
 
     def _write_index(self, accounts):
         """Persist the accounts index list to disk atomically."""
         os.makedirs(APP_DIR, exist_ok=True)
-        tmp = ACCOUNTS_INDEX_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(accounts, f, indent=4)
-        os.replace(tmp, ACCOUNTS_INDEX_PATH)
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=APP_DIR,
+                prefix=".accounts-",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp = f.name
+                json.dump(accounts, f, indent=4)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, ACCOUNTS_INDEX_PATH)
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     # ---- Queries ------------------------------------------------------
 
@@ -150,14 +175,14 @@ class AccountManager:
             dict: A dictionary containing the new account's ID and label.
         """
         label = (label or "").strip() or "Account"
+        accounts = self._read_index(for_update=True)
+        existing = {entry["id"] for entry in accounts}
         aid = _new_account_id()
-        # Vanishingly unlikely collision, but defensive.
-        while self.exists(aid):
+        while aid in existing:
             aid = _new_account_id()
 
         os.makedirs(account_dir(aid), exist_ok=True)
 
-        accounts = self._read_index()
         accounts.append(
             {
                 "id": aid,
@@ -193,7 +218,7 @@ class AccountManager:
         new_label = (new_label or "").strip()
         if not new_label:
             raise ValueError("Label must not be empty")
-        accounts = self._read_index()
+        accounts = self._read_index(for_update=True)
         found = False
         for acc in accounts:
             if acc.get("id") == account_id:
@@ -211,10 +236,11 @@ class AccountManager:
 
         Returns the next account_id that should become current (first remaining) or None.
         """
-        if not self.exists(account_id):
+        previous = self._read_index(for_update=True)
+        accounts = [acc for acc in previous if acc["id"] != account_id]
+        if len(accounts) == len(previous):
             raise ValueError(f"Account not found: {account_id}")
 
-        accounts = [acc for acc in self._read_index() if acc.get("id") != account_id]
         self._write_index(accounts)
 
         target_dir = account_dir(account_id)
@@ -261,21 +287,18 @@ class AccountManager:
         aid = _new_account_id()
         target = account_dir(aid)
 
+        moved = []
         try:
-            os.makedirs(target, exist_ok=True)
-
-            if os.path.exists(LEGACY_EDGE_PROFILE_PATH):
-                shutil.move(
-                    LEGACY_EDGE_PROFILE_PATH, os.path.join(target, "EdgeProfile")
-                )
-            if os.path.exists(LEGACY_HISTORY_FILE_PATH):
-                shutil.move(
-                    LEGACY_HISTORY_FILE_PATH, os.path.join(target, "history.json")
-                )
-            if os.path.exists(LEGACY_STATUS_FILE_PATH):
-                shutil.move(
-                    LEGACY_STATUS_FILE_PATH, os.path.join(target, "status.json")
-                )
+            os.makedirs(target, exist_ok=False)
+            for source, name in (
+                (LEGACY_EDGE_PROFILE_PATH, "EdgeProfile"),
+                (LEGACY_HISTORY_FILE_PATH, "history.json"),
+                (LEGACY_STATUS_FILE_PATH, "status.json"),
+            ):
+                if os.path.exists(source):
+                    destination = os.path.join(target, name)
+                    os.rename(source, destination)
+                    moved.append((source, destination))
 
             # Lift legacy "first_setup_done" into the new per-account meta.json.
             legacy_settings_path = os.path.join(APP_DIR, "settings.json")
@@ -297,15 +320,6 @@ class AccountManager:
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump({"first_setup_done": legacy_first_setup_done}, f, indent=4)
 
-            # Strip the legacy key from global settings and persist
-            # (preserve hide_browser which still lives at the global layer).
-            if isinstance(legacy_settings, dict):
-                hide_browser = bool(legacy_settings.get("hide_browser", False))
-                self._global.set_hide_browser(hide_browser)
-                stripped = {**self._global.get_settings()}
-                stripped.pop("first_setup_done", None)
-                self._global.save_settings(stripped)
-
             self._write_index(
                 [
                     {
@@ -315,18 +329,32 @@ class AccountManager:
                     }
                 ]
             )
-            self._global.set_current_account_id(aid)
-
-            self._log("Migrated legacy single-account files into 'Default' account.")
-            return aid
-
-        except OSError as e:
-            self._log(f"[ERROR] Legacy migration failed: {e}")
-            # Best-effort rollback: remove the partially-created account dir.
-            try:
-                if os.path.exists(target):
-                    shutil.rmtree(target)
-            except OSError:
-                pass
-            # Do not write accounts.json on failure so migration can retry next launch.
+        except OSError as exc:
+            self._log(f"[ERROR] Legacy migration failed: {exc}")
+            for source, destination in reversed(moved):
+                try:
+                    # A new copy may have appeared. Never overwrite either copy.
+                    if os.path.exists(source):
+                        raise FileExistsError(source)
+                    os.rename(destination, source)
+                except OSError as restore_error:
+                    self._log(
+                        f"[ERROR] Legacy data preserved at {destination}: {restore_error}"
+                    )
             return None
+
+        # The index is authoritative now. A settings failure must not roll back
+        # an account that has already been recorded.
+        try:
+            self._global.set_current_account_id(aid)
+            if isinstance(legacy_settings, dict):
+                stripped = self._global.settings_for_update()
+                stripped.pop("first_setup_done", None)
+                self._global.save_settings(stripped)
+        except OSError as exc:
+            self._log(
+                f"[WARNING] Migrated account, but could not update settings: {exc}"
+            )
+
+        self._log("Migrated legacy single-account files into 'Default' account.")
+        return aid
