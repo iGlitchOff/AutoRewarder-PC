@@ -1,4 +1,5 @@
 """Tests for the link shown by the PC updater."""
+
 from unittest import TestCase
 from unittest.mock import Mock, patch
 

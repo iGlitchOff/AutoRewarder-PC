@@ -238,9 +238,12 @@ def main():
     if args.automatic:
         # A verified package is already staged. No WebView, JS bridge,
         # native drag hooks or tray are needed for an unattended update.
-        logging.basicConfig(filename=Path(APP_DIR) / "desktop-updater.log",
-                            level=logging.INFO, encoding="utf-8",
-                            format="%(asctime)s %(levelname)s %(message)s")
+        logging.basicConfig(
+            filename=Path(APP_DIR) / "desktop-updater.log",
+            level=logging.INFO,
+            encoding="utf-8",
+            format="%(asctime)s %(levelname)s %(message)s",
+        )
         if not args.package or not Path(args.package).is_file():
             logging.error("Staged update package is missing.")
             api._resume_previous()

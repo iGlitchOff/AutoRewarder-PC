@@ -52,7 +52,6 @@ _NEXT_SELECTORS = (
 )
 
 
-
 # One synchronous read of the document per round, instead of probing
 # each visible button with several WebDriver calls.
 _QUIZ_STATE = """
@@ -83,7 +82,12 @@ return {
 """
 _SELECTOR_GROUPS = tuple(
     ", ".join(group)
-    for group in (_COMPLETE_SELECTORS, _START_SELECTORS, _OPTION_SELECTORS, _NEXT_SELECTORS)
+    for group in (
+        _COMPLETE_SELECTORS,
+        _START_SELECTORS,
+        _OPTION_SELECTORS,
+        _NEXT_SELECTORS,
+    )
 )
 
 
@@ -153,13 +157,18 @@ def complete_if_interactive(
                     unchanged += 1
                     if unchanged >= 3:
                         if log:
-                            log("[WARNING] Interactive task did not advance; leaving unconfirmed.")
+                            log(
+                                "[WARNING] Interactive task did not advance; leaving unconfirmed."
+                            )
                         return False
                 if target is not None and step != last_clicked:
                     try:
                         call(target.click)
                         last_clicked = step
-                    except (StaleElementReferenceException, ElementClickInterceptedException):
+                    except (
+                        StaleElementReferenceException,
+                        ElementClickInterceptedException,
+                    ):
                         # The SPA may replace the card mid-render. Read it once more.
                         pass
 
@@ -168,7 +177,9 @@ def complete_if_interactive(
                     return False
     except (HTTPError, WebDriverException, TimeoutError, _QuizDeadline) as exc:
         if log and not (stop_event is not None and stop_event.is_set()):
-            log(f"[WARNING] Interactive task not confirmed ({type(exc).__name__}); continuing.")
+            log(
+                f"[WARNING] Interactive task not confirmed ({type(exc).__name__}); continuing."
+            )
         return False
     if log and announced:
         log("[WARNING] Interactive task reached its retry limit; leaving unconfirmed.")

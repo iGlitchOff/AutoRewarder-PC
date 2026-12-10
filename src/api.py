@@ -47,7 +47,10 @@ from .utils import (
     wait_or_stop,
 )
 from .windows_update import (
-    UPDATER_NAME, automatic_asset, installed_helper_matches, package_directory,
+    UPDATER_NAME,
+    automatic_asset,
+    installed_helper_matches,
+    package_directory,
 )
 from .update_window import create_update_window, normalize_updater_theme
 from .accounts import (
@@ -711,7 +714,9 @@ class AutoRewarderAPI:
         if self._update_check_started:
             return
         self._update_check_started = True
-        threading.Thread(target=self._update_loop, daemon=True, name="auto-update").start()
+        threading.Thread(
+            target=self._update_loop, daemon=True, name="auto-update"
+        ).start()
 
     def _update_loop(self):
         automatic = sys.platform == "win32" and getattr(sys, "frozen", False)
@@ -721,14 +726,20 @@ class AutoRewarderAPI:
                     release = github_latest_release(REPO, logger=self.log)
                     if release:
                         release["kind"] = "custom"
-                        release["newer"] = release_is_newer(release["tag"], CURRENT_VERSION)
+                        release["newer"] = release_is_newer(
+                            release["tag"], CURRENT_VERSION
+                        )
                         if self._try_automatic_update(release):
                             return
                         if release != self._update_notice:
                             self._update_notice = release
-                            self._show_update_result({
-                                "ok": True, "current": CURRENT_VERSION, "releases": [release],
-                            })
+                            self._show_update_result(
+                                {
+                                    "ok": True,
+                                    "current": CURRENT_VERSION,
+                                    "releases": [release],
+                                }
+                            )
                 except Exception as exc:
                     self._safe_log(f"[WARNING] Automatic update skipped: {exc}")
             else:
@@ -773,9 +784,15 @@ class AutoRewarderAPI:
                 if self.is_driver_loading or self._update_launched:
                     return False
                 # Record before handoff so a rollback cannot cause a restart loop.
-                attempt.write_text(json.dumps({"tag": tag, "time": time.time()}), encoding="utf-8")
+                attempt.write_text(
+                    json.dumps({"tag": tag, "time": time.time()}), encoding="utf-8"
+                )
                 result = self._launch_windows_updater(
-                    helper, url, name, package, automatic=True,
+                    helper,
+                    url,
+                    name,
+                    package,
+                    automatic=True,
                 )
                 handed_off = bool(result.get("ok"))
                 return handed_off
@@ -892,7 +909,9 @@ class AutoRewarderAPI:
         """Support desktop windows still calling the earlier download entry point."""
         return self.open_update_window(url, asset_name)
 
-    def _launch_windows_updater(self, source, url, asset_name, package="", *, automatic=False):
+    def _launch_windows_updater(
+        self, source, url, asset_name, package="", *, automatic=False
+    ):
         with self._update_launch_lock:
             if self._update_launched:
                 return {"ok": True, "external": True}
@@ -931,7 +950,10 @@ class AutoRewarderAPI:
                     pass
             except PermissionError:
                 if automatic:
-                    return {"ok": False, "error": "The installation needs administrator access."}
+                    return {
+                        "ok": False,
+                        "error": "The installation needs administrator access.",
+                    }
                 shell_execute = ctypes.windll.shell32.ShellExecuteW
                 shell_execute.restype = ctypes.c_void_p
                 result = shell_execute(

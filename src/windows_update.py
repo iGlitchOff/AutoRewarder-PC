@@ -27,7 +27,11 @@ def automatic_asset(releases, version, portable):
             continue
         expected = f"AutoRewarder.Windows{edition}.{tag}.zip"
         digest = re.fullmatch(r"sha256:([a-f0-9]{64})", release.get("digest", ""))
-        if release.get("asset_name") == expected and digest and release.get("download_url"):
+        if (
+            release.get("asset_name") == expected
+            and digest
+            and release.get("download_url")
+        ):
             return tag, release["download_url"], expected, digest[1]
     return None
 

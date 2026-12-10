@@ -8,7 +8,10 @@ from src.dailytasks.interactive import complete_if_interactive
 
 
 def state(fingerprint="question", **kwargs):
-    return dict(done=False, start=None, next=None, answer=None, fingerprint=fingerprint) | kwargs
+    return (
+        dict(done=False, start=None, next=None, answer=None, fingerprint=fingerprint)
+        | kwargs
+    )
 
 
 class InteractiveQuizTest(unittest.TestCase):
@@ -23,8 +26,10 @@ class InteractiveQuizTest(unittest.TestCase):
     def test_next_question_and_completion_have_distinct_states(self, _wait):
         first, nxt, second = Mock(), Mock(), Mock()
         self.driver.execute_script.side_effect = [
-            state("1", answer=first), state("1", next=nxt),
-            state("2", answer=second), state("done", done=True),
+            state("1", answer=first),
+            state("1", next=nxt),
+            state("2", answer=second),
+            state("done", done=True),
         ]
         self.assertTrue(complete_if_interactive(self.driver))
         for element in (first, nxt, second):
@@ -35,8 +40,10 @@ class InteractiveQuizTest(unittest.TestCase):
     def test_stalled_quiz_is_not_reclicked_or_counted(self, _wait):
         first, second = Mock(), Mock()
         self.driver.execute_script.side_effect = [
-            state(answer=first), state(answer=second),
-            state(answer=first), state(answer=second),
+            state(answer=first),
+            state(answer=second),
+            state(answer=first),
+            state(answer=second),
         ]
         self.assertFalse(complete_if_interactive(self.driver))
         first.click.assert_called_once_with()
