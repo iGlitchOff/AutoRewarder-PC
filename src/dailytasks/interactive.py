@@ -1,7 +1,14 @@
 """Quizzes, polls and This-or-That on an already-opened Bing/Rewards page."""
 
-import random
 import time
+from contextlib import contextmanager
+
+from selenium.common.exceptions import (
+    ElementClickInterceptedException,
+    StaleElementReferenceException,
+    WebDriverException,
+)
+from urllib3.exceptions import HTTPError
 
 from ..utils import wait_or_stop
 
@@ -45,199 +52,124 @@ _NEXT_SELECTORS = (
 )
 
 
+
+# One synchronous read of the document per round, instead of probing
+# each visible button with several WebDriver calls.
+_QUIZ_STATE = """
+const [done, start, options, next] = arguments;
+const visible = (selector) => Array.from(document.querySelectorAll(selector)).filter(el => {
+    const box = el.getBoundingClientRect();
+    const css = getComputedStyle(el);
+    return box.width > 0 && box.height > 0 && css.visibility !== 'hidden' &&
+        css.display !== 'none' && !el.closest('[hidden], [aria-hidden="true"]');
+});
+const enabled = (el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+const answerNodes = visible(options).filter(enabled);
+const answers = answerNodes.length ? answerNodes :
+    visible(".b_syc_ans, [class*='quizOption'], [data-tag*='quiz'][role='option']")
+        .filter(enabled);
+const answer = answers.find(el => ['data-correct', 'iscorrect', 'data-iscorrect'].some(
+    key => /^(true|1|yes)$/i.test(el.getAttribute(key) || ''))) ||
+    answers[Math.floor(Math.random() * answers.length)] || null;
+const question = document.querySelector('#currentQuestionContainer, .b_syc_q, [class*="quizQuestion"]');
+const fingerprint = [
+    location.href, question ? question.textContent.trim().slice(0, 300) : '',
+    answers.map(el => [el.id, (el.textContent || el.value || '').trim().slice(0, 100)])
+];
+return {
+    done: visible(done).length > 0, start: visible(start).find(enabled) || null,
+    next: visible(next).find(enabled) || null, answer, fingerprint: JSON.stringify(fingerprint)
+};
+"""
+_SELECTOR_GROUPS = tuple(
+    ", ".join(group)
+    for group in (_COMPLETE_SELECTORS, _START_SELECTORS, _OPTION_SELECTORS, _NEXT_SELECTORS)
+)
+
+
+class _QuizDeadline(Exception):
+    pass
+
+
+@contextmanager
+def _bounded_requests(driver, deadline, stop_event):
+    executor = getattr(driver, "command_executor", None)
+    config = getattr(executor, "client_config", None)
+    if config is None:
+        config = getattr(executor, "_client_config", None)
+    original = getattr(config, "timeout", None)
+
+    def call(fn, *args):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or (stop_event is not None and stop_event.is_set()):
+            raise _QuizDeadline()
+        if config is not None:
+            config.timeout = min(5.0, remaining, original or 5.0)
+        return fn(*args)
+
+    try:
+        yield call
+    finally:
+        if config is not None:
+            config.timeout = original
+
+
 def complete_if_interactive(
-    driver, log=None, stop_event=None, human=None, max_rounds=12
+    driver, log=None, stop_event=None, human=None, max_rounds=12, max_seconds=35
 ):
-    """
-    If the current page is a poll, quiz or This-or-That, click through it.
+    """Handle an opened quiz, returning promptly when it stops advancing.
 
-    Safe to call on ordinary search pages: it no-ops when none of the quiz
-    surfaces are present. Returns True if it handled an interactive task.
+    True means the page showed its completion marker. A timed-out or
+    unrecognized quiz is left unconfirmed for the dashboard to verify.
     """
-    if driver is None:
+    if driver is None or (stop_event is not None and stop_event.is_set()):
         return False
-    if stop_event is not None and stop_event.is_set():
-        return False
-
+    deadline = time.monotonic() + max_seconds
+    announced = False
+    previous = None
+    last_clicked = None
+    unchanged = 0
     try:
-        url = (driver.current_url or "").lower()
-    except Exception:
-        url = ""
-
-    looks_quiz = any(
-        k in url
-        for k in (
-            "form=dsetqu",
-            "wqoskey",
-            "rq=",
-            "quiz",
-            "poll",
-            "thisorthat",
-            "btepokey",
-        )
-    )
-
-    if _click_first(driver, _START_SELECTORS):
-        if wait_or_stop(random.uniform(1.2, 2.0), stop_event):
-            return False
-        looks_quiz = True
-
-    if not looks_quiz and not _any_present(driver, _OPTION_SELECTORS):
-        return False
-
-    if log:
-        log("Interactive task: quiz/poll detected — answering.")
-
-    handled = False
-    for _ in range(max_rounds):
-        if stop_event is not None and stop_event.is_set():
-            return handled
-        if _any_present(driver, _COMPLETE_SELECTORS):
-            if log:
-                log("Interactive task: finished.")
-            return True
-
-        if _click_correct_or_random(driver, human):
-            handled = True
-            if wait_or_stop(random.uniform(1.4, 2.4), stop_event):
-                return handled
-            _click_first(driver, _NEXT_SELECTORS)
-            if wait_or_stop(random.uniform(0.6, 1.2), stop_event):
-                return handled
-            continue
-
-        if not _click_conversation_option(driver, human):
-            break
-        handled = True
-        if wait_or_stop(random.uniform(1.6, 2.8), stop_event):
-            return handled
-
-    return handled
-
-
-def _any_present(driver, selectors):
-    for sel in selectors:
-        try:
-            els = driver.find_elements("css selector", sel)
-        except Exception:
-            continue
-        for el in els:
-            try:
-                if el.is_displayed():
+        with _bounded_requests(driver, deadline, stop_event) as call:
+            for _ in range(max_rounds):
+                state = call(driver.execute_script, _QUIZ_STATE, *_SELECTOR_GROUPS)
+                if state["done"]:
+                    if log:
+                        log("Interactive task: completion marker found.")
                     return True
-            except Exception:
-                continue
+
+                target = state["start"] or state["next"] or state["answer"]
+                if target is None and not announced:
+                    return False
+                if not announced:
+                    announced = True
+                    if log:
+                        log("Interactive task: quiz/poll detected - answering.")
+
+                step = (state["fingerprint"], bool(state["start"]), bool(state["next"]))
+                if step != previous:
+                    previous, unchanged = step, 0
+                elif target is None or step == last_clicked:
+                    unchanged += 1
+                    if unchanged >= 3:
+                        if log:
+                            log("[WARNING] Interactive task did not advance; leaving unconfirmed.")
+                        return False
+                if target is not None and step != last_clicked:
+                    try:
+                        call(target.click)
+                        last_clicked = step
+                    except (StaleElementReferenceException, ElementClickInterceptedException):
+                        # The SPA may replace the card mid-render. Read it once more.
+                        pass
+
+                delay = min(0.8, max(0.0, deadline - time.monotonic()))
+                if wait_or_stop(delay, stop_event):
+                    return False
+    except (HTTPError, WebDriverException, TimeoutError, _QuizDeadline) as exc:
+        if log and not (stop_event is not None and stop_event.is_set()):
+            log(f"[WARNING] Interactive task not confirmed ({type(exc).__name__}); continuing.")
+        return False
+    if log and announced:
+        log("[WARNING] Interactive task reached its retry limit; leaving unconfirmed.")
     return False
-
-
-def _click_first(driver, selectors):
-    for sel in selectors:
-        try:
-            els = driver.find_elements("css selector", sel)
-        except Exception:
-            continue
-        for el in els:
-            if _try_click(driver, el):
-                return True
-    return False
-
-
-def _click_correct_or_random(driver, human):
-    options = []
-    correct = []
-    for sel in _OPTION_SELECTORS:
-        try:
-            found = driver.find_elements("css selector", sel)
-        except Exception:
-            continue
-        for el in found:
-            try:
-                if not el.is_displayed():
-                    continue
-            except Exception:
-                continue
-            options.append(el)
-            flag = (
-                (el.get_attribute("data-correct") or "")
-                + (el.get_attribute("iscorrect") or "")
-                + (el.get_attribute("data-iscorrect") or "")
-            ).lower()
-            if flag in ("true", "1", "yes"):
-                correct.append(el)
-    pool = correct or options
-    if not pool:
-        return False
-    target = random.choice(pool)
-    return _try_click(driver, target, human)
-
-
-def _click_conversation_option(driver, human):
-    """Newer Daily Set quizzes render answers as chat/conversation buttons."""
-    try:
-        buttons = driver.find_elements(
-            "css selector",
-            "button, [role='button'], .b_syc_ans, [data-tag*='quiz'], "
-            "[class*='quizOption'], [class*='optionCard']",
-        )
-    except Exception:
-        return False
-    candidates = []
-    for el in buttons:
-        try:
-            if not el.is_displayed():
-                continue
-            text = (el.text or el.get_attribute("aria-label") or "").strip()
-            if not text or len(text) > 160:
-                continue
-            low = text.lower()
-            if low in (
-                "search",
-                "next",
-                "skip",
-                "share",
-                "save",
-                "redeem",
-                "close",
-            ):
-                continue
-            if any(
-                k in low
-                for k in (
-                    "sign in",
-                    "see more",
-                    "learn more",
-                    "privacy",
-                    "settings",
-                )
-            ):
-                continue
-            w, h = el.size.get("width", 0), el.size.get("height", 0)
-            if w < 24 or h < 16:
-                continue
-            candidates.append(el)
-        except Exception:
-            continue
-    if not candidates:
-        return False
-    # Prefer mid-page answer chips over header chrome.
-    return _try_click(driver, random.choice(candidates[:8]), human)
-
-
-def _try_click(driver, el, human=None):
-    try:
-        driver.execute_script("arguments[0].scrollIntoView({block:'center'});", el)
-        time.sleep(random.uniform(0.2, 0.5))
-        if human is not None:
-            try:
-                human.click_element(el, scroll_into_view=False)
-                return True
-            except Exception:
-                pass
-        try:
-            el.click()
-            return True
-        except Exception:
-            driver.execute_script("arguments[0].click();", el)
-            return True
-    except Exception:
-        return False
