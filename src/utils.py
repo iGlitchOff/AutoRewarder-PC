@@ -58,13 +58,14 @@ def github_latest_release(repo, logger=None):
         ]
         portable = is_portable_install()
         if str(repo).casefold() == REPO.casefold():
+            edition = ".Portable" if portable else ""
+            expected_name = f"AutoRewarder.Windows{edition}.{tag}.zip"
             asset = next(
                 (
                     item
                     for item in downloadable
-                    if str(item.get("name") or "").lower().endswith(".zip")
-                    and "windows" in item["name"].lower()
-                    and ("portable" in item["name"].lower()) == portable
+                    if item.get("name") == expected_name
+                    and item.get("browser_download_url")
                 ),
                 None,
             )
