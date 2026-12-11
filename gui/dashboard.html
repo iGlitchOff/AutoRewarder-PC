@@ -42,8 +42,9 @@
       </div>
       <div class="hero-card">
         <span class="hero-value" id="session_points">—</span>
-        <span class="hero-label" data-i18n="earned_today">Earned today</span>
+        <span class="hero-label" data-i18n="earned_today">Increase today</span>
         <span class="hero-sub" id="session_sub"></span>
+        <span class="hero-sub" data-i18n="stats.baseline">Measured from the first balance read today. Redemptions can reduce this figure.</span>
       </div>
     </section>
 
@@ -54,6 +55,20 @@
       <div class="diag-line"><b data-i18n="title">Title:</b> <span id="diag_title"></span></div>
       <div class="diag-line"><b data-i18n="selector_matches">Selector matches:</b></div>
       <ul id="diag_candidates" class="diag-list"></ul>
+    </section>
+
+    <!-- Verified balance increases, with separate activity counts. -->
+    <section class="dash-section">
+      <div class="dash-section-head">
+        <div class="dash-section-title" data-i18n="recent_activity">Recent activity (verified points / day)</div>
+        <div class="chart-legend">
+          <button id="reset_chart_btn" class="refresh-btn" type="button" style="margin-left:8px;padding:4px 10px;font-size:11px;">
+            <span data-i18n="stats.reset_btn">Reset chart / stats</span>
+          </button>
+        </div>
+      </div>
+      <div id="runs_chart" class="runs-chart"></div>
+      <div id="runs_empty" class="dash-empty" data-i18n="no_activity_yet" hidden>No activity recorded yet. Start a run from the main window.</div>
     </section>
 
     <!-- Lifetime activity counters -->
@@ -101,25 +116,6 @@
           <span class="metric-label" data-i18n="runs">Runs</span>
         </div>
       </div>
-    </section>
-
-    <!-- Recent activity bar chart (per day, stacked by type) -->
-    <section class="dash-section">
-      <div class="dash-section-head">
-        <div class="dash-section-title" data-i18n="recent_activity">Recent activity (verified points / day)</div>
-        <div class="chart-legend">
-          <span class="legend-item"><span class="legend-dot legend-pc"></span>PC</span>
-          <span class="legend-item"><span class="legend-dot legend-mobile"></span><span data-i18n="label.mobile">Mobile</span></span>
-          <span class="legend-item"><span class="legend-dot legend-daily"></span><span data-i18n="daily">Daily</span></span>
-          <span class="legend-item"><span class="legend-dot legend-earn"></span><span data-i18n="earn">Earn</span></span>
-          <span class="legend-item"><span class="legend-dot legend-quests"></span><span data-i18n="quests">Quests</span></span>
-          <button id="reset_chart_btn" class="refresh-btn" type="button" style="margin-left:8px;padding:4px 10px;font-size:11px;">
-            <span data-i18n="stats.reset_btn">Reset chart / stats</span>
-          </button>
-        </div>
-      </div>
-      <div id="runs_chart" class="runs-chart"></div>
-      <div id="runs_empty" class="dash-empty" data-i18n="no_activity_yet" hidden>No activity recorded yet. Start a run from the main window.</div>
     </section>
 
     <!-- Reset confirmation modal -->
@@ -238,6 +234,7 @@
     function render_current_stats(stats) {
       if (!stats || !stats.derived) return;
       _last_dashboard_stats = stats;
+      render_pill(stats.account);
       const d = stats.derived;
       const life = stats.lifetime || {};
 
@@ -287,7 +284,7 @@
       document.getElementById('m_edge').textContent = fmt(life.edge_minutes || 0);
       document.getElementById('m_runs').textContent = fmt(life.runs || 0);
 
-      render_runs_chart(stats.daily || {}, stats.constants);
+      render_runs_chart(stats.daily);
     }
 
     function day_label(isoDate) {
@@ -303,7 +300,7 @@
     const CHART_PAD = 12;
 
     // Cached so a window resize can re-render with the new day capacity.
-    let _chartData = { daily: {}, consts: null };
+    let _chartData = {};
 
     // How many day-columns fit in the chart's current inner width. Returns a
     // sane default until the element has a real laid-out width (the webview
@@ -316,130 +313,38 @@
       return Math.max(1, Math.floor((avail + COL_GAP) / (COL_W + COL_GAP)));
     }
 
-    // One stacked bar per day with three segments: PC searches, mobile
-    // searches (both × per-search) and daily (cards × per-card), each its own
-    // colour. Uses the estimate breakdown because the real balance delta can't
-    // be attributed to a type. Columns are fixed-width and packed from the
-    // left; only the most recent days that fit are kept (oldest drop off left).
-    function render_runs_chart(dailyData, consts) {
-      _chartData = { daily: dailyData || {}, consts: consts || null };
+    // Rewards provides a balance, not a breakdown of credit by task.
+    function render_runs_chart(dailyData) {
+      _chartData = dailyData || {};
       const chart = document.getElementById('runs_chart');
       const empty = document.getElementById('runs_empty');
-      while (chart.firstChild) chart.removeChild(chart.firstChild);
-
-      const pps = (consts && consts.points_per_search) || 3;
-      const ppc = (consts && consts.points_per_card) || 10;
-
-      // dailyData is { "YYYY-MM-DD": {pc, mobile, cards, earn, quests, runs} }
-      // from the backend. Daily cards, /earn cards and quest tasks each get
-      // their own stacked segment (older records simply lack earn/quests → 0).
-      const byDay = new Map();
-      for (const key of Object.keys(dailyData || {})) {
-        if (key.length !== 10) continue;
-        const v = dailyData[key] || {};
-        const phoneExtra = (typeof v.phone_points === 'number' && v.phone_points > 0)
-          ? v.phone_points
-          : (((v.checkins || 0) * 5) + ((v.news || 0) * 3));
-        let pcPts = (v.pc || 0) * pps;
-        let mobilePts = (v.mobile || 0) * pps + phoneExtra;
-        let dailyPts = (v.cards || 0) * ppc;
-        let earnPts = (v.earn || 0) * ppc;
-        let questPts = (v.quests || 0) * ppc;
-        const rawTotal = pcPts + mobilePts + dailyPts + earnPts + questPts;
-        let verifiedTotal = null;
-        if (typeof v.verified_points === 'number' && v.verified_points >= 0) {
-          verifiedTotal = v.verified_points;
-        } else if (typeof v.start_balance === 'number' && typeof v.end_balance === 'number' && v.start_balance > 0) {
-          verifiedTotal = Math.max(0, v.end_balance - v.start_balance);
-        }
-        if (verifiedTotal !== null) {
-          if (rawTotal > 0 && rawTotal > verifiedTotal && verifiedTotal > 0) {
-            const ratio = verifiedTotal / rawTotal;
-            pcPts = Math.round(pcPts * ratio);
-            mobilePts = Math.round(mobilePts * ratio);
-            dailyPts = Math.round(dailyPts * ratio);
-            earnPts = Math.round(earnPts * ratio);
-            questPts = Math.max(0, verifiedTotal - (pcPts + mobilePts + dailyPts + earnPts));
-          } else if (verifiedTotal > rawTotal) {
-            const extra = verifiedTotal - rawTotal;
-            if (phoneExtra > 0 || (v.mobile || 0) > 0) {
-              mobilePts += extra;
-            } else {
-              earnPts += extra;
-            }
-          }
-        }
-        const finalTotal = pcPts + mobilePts + dailyPts + earnPts + questPts;
-        if (finalTotal <= 0 && !(v.runs > 0)) continue;
-        byDay.set(key, {
-          pc: pcPts,
-          mobile: mobilePts,
-          daily: dailyPts,
-          earn: earnPts,
-          quests: questPts,
-        });
-      }
-
-      // Keep only the most recent days that fit the current width.
-      const days = Array.from(byDay.keys()).sort().slice(-chart_capacity());
-      if (days.length === 0) {
-        chart.hidden = true;
-        empty.hidden = false;
-        return;
-      }
-      chart.hidden = false;
-      empty.hidden = true;
-
-      const totals = days.map(d => {
-        const e = byDay.get(d);
-        return e.pc + e.mobile + e.daily + e.earn + e.quests;
-      });
-      const max = Math.max(1, ...totals);
-      const MAX_PX = 128;  // pixel height of the tallest day's bar
-
-      // bottom → top order (column-reverse appends first child at the bottom).
-      const SEGMENTS = [
-        { key: 'quests', cls: 'bar-quests', label: 'Quests' },
-        { key: 'earn', cls: 'bar-earn', label: 'Earn' },
-        { key: 'daily', cls: 'bar-daily', label: 'Daily' },
-        { key: 'mobile', cls: 'bar-mobile', label: 'Mobile' },
-        { key: 'pc', cls: 'bar-pc', label: 'PC' },
-      ];
-
-      days.forEach(d => {
-        const e = byDay.get(d);
-        const total = e.pc + e.mobile + e.daily + e.earn + e.quests;
-
+      const days = Object.keys(_chartData).sort().slice(-chart_capacity());
+      chart.hidden = !days.length;
+      empty.hidden = !!days.length;
+      const max = Math.max(1, ...days.map(d => _chartData[d].verified_points || 0));
+      const columns = days.map(d => {
+        const entry = _chartData[d];
+        const points = entry.verified_points;
+        const verified = Number.isInteger(points) && points >= 0;
         const col = document.createElement('div');
         col.className = 'bar-col';
-
         const cap = document.createElement('span');
         cap.className = 'bar-cap';
-        cap.textContent = fmt(total);
-
-        const stack = document.createElement('div');
-        stack.className = 'bar-stack';
-        stack.title = `${day_label(d)}\nPC: ${fmt(e.pc)} ${t('total_points')}` +
-          `\n${t('mobile_searches')}: ${fmt(e.mobile)} ${t('total_points')}\n${t('daily')}: ${fmt(e.daily)} ${t('total_points')}` +
-          `\n${t('earn')}: ${fmt(e.earn)} ${t('total_points')}\n${t('quests')}: ${fmt(e.quests)} ${t('total_points')}` +
-          `\n${t('total_points')}: ${fmt(total)}`;
-
-        for (const seg of SEGMENTS) {
-          const div = document.createElement('div');
-          div.className = 'bar-seg ' + seg.cls;
-          div.style.height = (e[seg.key] / max * MAX_PX) + 'px';
-          stack.appendChild(div);
-        }
-
-        const dayLbl = document.createElement('span');
-        dayLbl.className = 'bar-day';
-        dayLbl.textContent = day_label(d);
-
-        col.appendChild(cap);
-        col.appendChild(stack);
-        col.appendChild(dayLbl);
-        chart.appendChild(col);
+        cap.textContent = verified ? fmt(points) : '—';
+        const bar = document.createElement('div');
+        bar.className = 'balance-bar';
+        bar.style.height = (verified ? points / max * 118 : 0) + 'px';
+        const label = document.createElement('span');
+        label.className = 'bar-day';
+        label.textContent = day_label(d);
+        col.title = [d, verified ? fmt(points) + ' ' + t('total_points') : t('balance_not_verified'),
+          fmt(entry.pc || 0) + ' ' + t('pc_searches'),
+          fmt(entry.mobile || 0) + ' ' + t('mobile_searches'),
+          fmt(entry.cards || 0) + ' ' + t('daily_cards')].join('\n');
+        col.append(cap, bar, label);
+        return col;
       });
+      chart.replaceChildren(...columns);
     }
 
     function render_accounts(list) {
@@ -549,8 +454,7 @@
       refresh_request = pywebview.api.refresh_balance().then(function (res) {
         if (res && res.ok) {
           hide_diag();
-          pywebview.api.get_stats().then(render_current_stats);
-          pywebview.api.get_all_stats().then(render_accounts);
+          // The backend already pushed a refresh to both windows.
           return;
         }
         set_refresh_status((res && REFRESH_ERRORS[res.error]) || t('refresh_failed'));
@@ -565,9 +469,27 @@
       return refresh_request;
     }
 
+    let dashboardRequest = null;
+    let dashboardDirty = false;
+    function refresh_dashboard() {
+      if (dashboardRequest) {
+        dashboardDirty = true;
+        return dashboardRequest;
+      }
+      dashboardRequest = Promise.all([
+        pywebview.api.get_stats().then(render_current_stats),
+        pywebview.api.get_all_stats().then(render_accounts),
+      ]).catch(err => console.error('Dashboard refresh failed', err)).finally(() => {
+        dashboardRequest = null;
+        if (dashboardDirty) {
+          dashboardDirty = false;
+          refresh_dashboard();
+        }
+      });
+      return dashboardRequest;
+    }
+
     window.addEventListener('pywebviewready', function () {
-      pywebview.api.get_current_account().then(render_pill);
-      pywebview.api.get_all_stats().then(render_accounts);
       const btn = document.getElementById('refresh_btn');
       if (btn) btn.addEventListener('click', do_refresh_balance);
 
@@ -602,6 +524,7 @@
             if (stats) render_current_stats(stats);
             pywebview.api.get_all_stats().then(render_accounts);
           }).catch(function (err) {
+            set_refresh_status(t('refresh_error_busy'));
             console.error('reset_stats failed:', err);
           }).then(function () {
             resetConfirm.disabled = false;
@@ -609,12 +532,7 @@
         });
       }
 
-      pywebview.api.get_stats().then(function (stats) {
-        render_current_stats(stats);
-        // Opening this panel requests one fresh read, not a background polling loop.
-        if (stats && stats.account && stats.account.first_setup_done) {
-          do_refresh_balance();
-        }
+      refresh_dashboard().then(function () {
         // Re-render the chart whenever its true width is known/changes. This
         // fires once right after layout (correcting any 0/tiny first-paint
         // measurement) and on every window resize, so the visible day count
@@ -624,7 +542,7 @@
           const chartEl = document.getElementById('runs_chart');
           if (chartEl) {
             new ResizeObserver(function () {
-              render_runs_chart(_chartData.daily, _chartData.consts);
+              render_runs_chart(_chartData);
             }).observe(chartEl);
           }
         }

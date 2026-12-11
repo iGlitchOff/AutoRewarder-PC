@@ -1,9 +1,10 @@
 """Per-account metadata persistence (first_setup_done, schedule)."""
 
-import json
-import os
+from functools import wraps
 
-from ..config import account_dir, account_meta_path
+from ..config import account_meta_path
+from ..storage import file_lock
+from .settings import UNREADABLE, _read_json, _write_json
 
 DEFAULT_ACCOUNT_SCHEDULE = {
     # Master toggle for this account's scheduled headless run.
@@ -37,68 +38,15 @@ def default_account_schedule():
     return dict(DEFAULT_ACCOUNT_SCHEDULE)
 
 
-def _read_json(path, default):
-    """Read a JSON file. On any parse/IO failure, back it up as .backup and return default."""
-    if not os.path.exists(path):
-        return default
+def _transaction(method):
+    """Keep profile, schedule and device mutations from losing each other."""
 
-    try:
-        with open(path, "r", encoding="utf-8") as file:
-            data = json.load(file)
-            return data
-    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, OSError):
-        backup_path = path + ".backup"
-        if os.path.exists(backup_path):
-            try:
-                os.remove(backup_path)
-            except OSError:
-                pass
-        try:
-            os.replace(path, backup_path)
-        except OSError:
-            pass
-        return default
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with file_lock(self.path):
+            return method(self, *args, **kwargs)
 
-
-def _write_json(path, data):
-    """
-    Atomically write JSON via a temp file rename, with a retry loop that
-    tolerates transient Windows locks (Defender, indexer, another instance
-    briefly holding the file). A stale `.tmp` from a previous crashed write
-    is removed before the write so its file attributes don't block us.
-
-    Args:
-        path: target file path to write
-        data: JSON-serializable data to write
-
-    Raises:
-        OSError: If the file cannot be written.
-    """
-    import time as _time
-
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    temp_path = path + ".tmp"
-
-    if os.path.exists(temp_path):
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-
-    last_err = None
-    for attempt in range(4):
-        try:
-            with open(temp_path, "w", encoding="utf-8") as file:
-                json.dump(data, file, indent=4)
-            os.replace(temp_path, path)
-            return
-        except PermissionError as e:
-            last_err = e
-            _time.sleep(0.15 * (attempt + 1))
-        except OSError as e:
-            last_err = e
-            _time.sleep(0.1)
-    raise last_err if last_err else OSError(f"Could not write {path}")
+    return locked
 
 
 class AccountMetaManager:
@@ -119,28 +67,10 @@ class AccountMetaManager:
         """Return per-account meta merged with defaults."""
         defaults = {"first_setup_done": False}
 
-        if not os.path.exists(account_dir(self.account_id)):
-            try:
-                os.makedirs(account_dir(self.account_id), exist_ok=True)
-            except OSError:
-                pass
-
-        if not os.path.exists(self.path):
-            try:
-                self.save_meta(defaults)
-            except OSError:
-                pass
-            return defaults
-
         meta = _read_json(self.path, None)
-        if not isinstance(meta, dict):
-            try:
-                self.save_meta(defaults)
-            except OSError:
-                pass
-            return defaults
-
-        return {**defaults, **meta}
+        if meta is UNREADABLE:
+            raise OSError("Account metadata is busy")
+        return {**defaults, **meta} if isinstance(meta, dict) else defaults
 
     def save_meta(self, meta):
         """Persist per-account meta to disk."""
@@ -150,6 +80,7 @@ class AccountMetaManager:
         """Return True if first setup is marked complete."""
         return bool(self.get_meta().get("first_setup_done"))
 
+    @_transaction
     def mark_up_as_done(self):
         """Mark first setup as completed."""
         meta = self.get_meta()
@@ -165,6 +96,7 @@ class AccountMetaManager:
             merged.update({k: sched.get(k, v) for k, v in merged.items()})
         return merged
 
+    @_transaction
     def set_schedule(self, sched):
         """
         Persist this account's schedule. `sched` should be a dict.
@@ -196,12 +128,14 @@ class AccountMetaManager:
         profile = self.get_meta().get("rewards_profile")
         return dict(profile) if isinstance(profile, dict) else {}
 
+    @_transaction
     def set_rewards_profile(self, profile):
         """Persist non-sensitive Rewards account metadata detected from the dashboard."""
         meta = self.get_meta()
         meta["rewards_profile"] = dict(profile) if isinstance(profile, dict) else {}
         self.save_meta(meta)
 
+    @_transaction
     def set_dashboard_variant(self, variant):
         """
         Persist this account's Rewards dashboard variant.
@@ -223,6 +157,7 @@ class AccountMetaManager:
         tasks = self.get_meta().get("manual_live")
         return list(tasks) if isinstance(tasks, list) else []
 
+    @_transaction
     def set_live_manual_tasks(self, tasks):
         meta = self.get_meta()
         meta["manual_live"] = list(tasks) if isinstance(tasks, list) else []
@@ -237,6 +172,7 @@ class AccountMetaManager:
             "removed": [str(x) for x in removed] if isinstance(removed, list) else [],
         }
 
+    @_transaction
     def set_manual_pref(self, task_id, action):
         """action: ignore, unignore, remove, restore."""
         task_id = str(task_id or "").strip()
@@ -273,6 +209,7 @@ class AccountMetaManager:
                 out.append(dict(item))
         return out
 
+    @_transaction
     def upsert_phone(self, phone):
         """Insert or update a paired phone on this account."""
         if not isinstance(phone, dict) or not phone.get("id"):
@@ -293,6 +230,20 @@ class AccountMetaManager:
         meta["phones"] = phones
         self.save_meta(meta)
 
+    @_transaction
+    def touch_phone(self, phone):
+        """A delayed heartbeat may update a link but may never restore one."""
+        meta = self.get_meta()
+        for existing in meta.get("phones") or []:
+            if isinstance(existing, dict) and existing.get("token") == phone["token"]:
+                existing.update(
+                    last_seen=phone["last_seen"], last_seen_ts=phone["last_seen_ts"]
+                )
+                self.save_meta(meta)
+                return True
+        return False
+
+    @_transaction
     def remove_phone(self, phone_id):
         """Unlink a phone from this Microsoft account."""
         pid = str(phone_id or "").strip()

@@ -186,7 +186,7 @@ body {
 /* ---- Lifetime metric grid ---- */
 .metric-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 12px;
 }
 
@@ -194,7 +194,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 14px 16px;
+  padding: 10px 12px;
   background-color: var(--surface-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -212,10 +212,7 @@ body {
   color: var(--text-dim);
 }
 
-/* ---- Recent-activity bar chart (per day, stacked by type) ----
-   The chart legend + segment colours (.chart-legend, .legend-*, .bar-pc /
-   .bar-mobile / .bar-daily) are shared with the main window and live in
-   styles.css, which this page also loads. */
+/* Daily increases measured from observed balances. */
 .dash-section-head {
   display: flex;
   align-items: center;
@@ -256,20 +253,14 @@ body {
   white-space: nowrap;
 }
 
-/* Stacked segments grow from the bottom (daily as the base, searches on top). */
-.bar-stack {
-  width: 100%;
-  max-width: 30px;
-  display: flex;
-  flex-direction: column-reverse;
+.balance-bar {
+  width: 22px;
+  background: var(--accent);
   border-radius: 4px 4px 0 0;
-  overflow: hidden;
-  transition: filter 0.15s;
 }
-
-.bar-stack:hover { filter: brightness(1.2); }
-
-.bar-seg { width: 100%; }
+.bar-col:hover .balance-bar { background: var(--success); }
+.bar-col:hover .bar-cap { color: var(--text); }
+.runs-chart[hidden] { display: none; }
 
 .bar-day {
   font-size: 9.5px;

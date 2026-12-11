@@ -185,12 +185,20 @@ function _new_log_line(message) {
   return line;
 }
 
+let logFrame = null;
+function append_log_line(logDiv, line) {
+  logDiv.appendChild(line);
+  while (logDiv.childElementCount > 1000) logDiv.firstElementChild.remove();
+  if (logFrame !== null) return;
+  logFrame = requestAnimationFrame(function () {
+    logFrame = null;
+    logDiv.scrollTop = logDiv.scrollHeight;
+  });
+}
+
 function update_log(message) {
   const logDiv = document.getElementById('log_area');
-  if (!logDiv) return;
-
-  logDiv.appendChild(_new_log_line(message));
-  logDiv.scrollTop = logDiv.scrollHeight;
+  if (logDiv) append_log_line(logDiv, _new_log_line(message));
 }
 
 /**
@@ -217,8 +225,7 @@ function update_log_link(text, linkLabel, url) {
   });
   line.appendChild(a);
 
-  logDiv.appendChild(line);
-  logDiv.scrollTop = logDiv.scrollHeight;
+  append_log_line(logDiv, line);
 }
 
 const _loggedOnce = new Set();
@@ -420,15 +427,16 @@ function start_everything() {
     show_run_block_reason();
     return;
   }
-  const pc = parseInt(document.getElementById('count_pc').value, 10) || 15;
-  const mobile = parseInt(document.getElementById('count_mobile').value, 10) || 15;
+  const pc = document.getElementById('count_pc').valueAsNumber;
+  const mobile = document.getElementById('count_mobile').valueAsNumber;
+  if (!Number.isInteger(pc) || pc < 0 || pc > 130) return show_toast(t('pc_range'), 'warning');
+  if (!Number.isInteger(mobile) || mobile < 0 || mobile > 99) return show_toast(t('mobile_range'), 'warning');
   set_running_ui(true);
   pywebview.api.set_queries_counts(pc, mobile).catch(function () {});
   update_status_indicator('executing');
   if (pywebview.api.run_everything) {
     pywebview.api.run_everything(pc, mobile);
   } else {
-    if (pywebview.api.send_phone_job) pywebview.api.send_phone_job('all');
     pywebview.api.main(pc, mobile, false);
   }
 }
@@ -648,16 +656,38 @@ function set_stats_loading(on) {
  * Refresh the compact stats card for the current account. Called on load,
  * after switching accounts, and (from Python) at the end of every run.
  */
-function refresh_stats_ui() {
+// Startup, locale changes and progress callbacks can arrive in one frame.
+function once_per_frame(render) {
+  let scheduled = false;
+  return function () {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(function () {
+      scheduled = false;
+      render();
+    });
+  };
+}
+
+const refresh_stats_ui = once_per_frame(load_stats_ui);
+const refresh_rewards_overview = once_per_frame(load_rewards_overview);
+
+let statsRevision = 0;
+function load_stats_ui() {
   if (!window.pywebview || !pywebview.api || !pywebview.api.get_stats) return;
   const totalEl = document.getElementById('stat_total');
   const sessionEl = document.getElementById('stat_session');
   const totalLabel = document.getElementById('stat_total_label');
 
+  const revision = ++statsRevision;
   pywebview.api.get_stats().then(function (stats) {
+    if (revision !== statsRevision) return;
     // Drop a response that arrived after the user switched accounts, so stale
     // data can't overwrite the card for the now-active account.
     if (stats && stats.account && stats.account.id !== currentAccountId) return;
+    const updated = (stats && stats.balance && stats.balance.updated_at || '').replace('T', ' ').slice(0, 16);
+    const stamp = document.getElementById('rewards_estimate');
+    if (stamp) stamp.textContent = updated ? tf('balance_updated', { when: updated }) : t('balance_not_verified');
     if (!stats || !stats.derived) {
       if (totalEl) totalEl.textContent = '—';
       if (sessionEl) sessionEl.textContent = '—';
@@ -686,20 +716,18 @@ function refresh_stats_ui() {
   });
 }
 
-function refresh_rewards_overview() {
+function load_rewards_overview() {
   if (!window.pywebview || !pywebview.api || !pywebview.api.get_rewards_overview) return;
   pywebview.api.get_rewards_overview().then(function (info) {
     if (!info || !info.account || info.account.id !== currentAccountId) return;
     const profile = info.profile || {};
     const progress = info.progress || {};
-    const estimate = info.estimate || {};
     const rawLevel = profile.membership || (profile.level ? `Level ${profile.level}` : t('membership_unavailable'));
     const level = translate_runtime_text(rawLevel);
     const region = translate_runtime_text(profile.country || profile.locale || t('rewards.region_unknown'));
     const set = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
     set('rewards_level', level);
     set('rewards_region', region);
-    set('rewards_estimate', `${t('rewards.estimate')}: ~${estimate.search_points || 0} ${t('pts_per_day')}`);
     const leftover = (obj, fallback) => {
       if (obj && typeof obj === 'object' && obj.label) {
         const left = obj.left;
@@ -722,7 +750,7 @@ function refresh_rewards_overview() {
     set('progress_news', `${t('progress.news')}: ${leftover(progress.news, progress.news)}`);
     set('progress_edge', `${t('progress.edge')}: ${leftover(progress.edge, progress.edge)}`);
     set('progress_reset', `${t('progress.reset')}: ${translate_runtime_text(progress.reset || t('status.resets_midnight'))}`);
-    if (window.pywebview && pywebview.api && pywebview.api.get_manual_tasks) {
+    if (!document.getElementById('panel_manual')?.hidden && pywebview.api.get_manual_tasks) {
       pywebview.api.get_manual_tasks().then(render_manual_tasks).catch(function () {});
     }
     const pill = document.getElementById('daily_task_pill');
@@ -738,7 +766,6 @@ function refresh_rewards_overview() {
     if (current && meta) {
       meta.textContent = `${current.first_setup_done ? t('account.ready_to_run') : t('account.setup_pending')} · ${level} · ${region} · ${t('by_microsoft')}`;
     }
-    refresh_phone_ui();
   }).catch(function (err) { console.error('refresh_rewards_overview failed:', err); });
 }
 
@@ -1591,6 +1618,8 @@ function refresh_account_ui() {
         startBtn.disabled = Boolean(reason);
         label.textContent = busy ? t('run.loading') : t('run.start');
       }
+      const everyBtn = document.getElementById('run_everything_btn');
+      if (everyBtn) everyBtn.disabled = Boolean(reason);
       const tasksBtn = document.getElementById('tasks_only_btn');
       if (tasksBtn && (!label || label.textContent === t('run.start') || label.textContent === t('run.loading') || label.textContent === 'Start run')) {
         tasksBtn.disabled = Boolean(reason);
@@ -1824,16 +1853,18 @@ window.addEventListener('pywebviewready', function() {
   refresh_account_ui();
   start_loader();
   setup_activity_context_menu();
-  refresh_manual_tasks();
-  refresh_phone_ui();
   // This performs a live /earn scrape, so rapid polling would keep opening
   // short-lived Edge processes and make the whole app feel slow.
-  setInterval(refresh_manual_tasks, 300000);
+  setInterval(function () {
+    if (!document.hidden && document.getElementById('panel_manual')?.hidden === false) refresh_manual_tasks();
+  }, 300000);
   setInterval(function () {
     const modal = document.getElementById('phone_pair_modal');
     if (modal && !modal.hidden) refresh_phone_ui();
   }, 2000);
-  setInterval(refresh_phone_ui, 8000);
+  setInterval(function () {
+    if (!document.hidden && document.getElementById('phone_pair_modal')?.hidden) refresh_phone_ui();
+  }, 8000);
 
   try {
     if (typeof pywebview.api.gui_ready === 'function') {
@@ -2037,9 +2068,19 @@ function setup_activity_context_menu() {
 
 let _phoneCache = null;
 
+let phoneRequest = null;
 function refresh_phone_ui() {
   if (!window.pywebview || !pywebview.api || !pywebview.api.get_phone_bridge) return;
-  pywebview.api.get_phone_bridge().then(render_phone_device).catch(function () {});
+  if (phoneRequest) return phoneRequest;
+  const requestedAccount = currentAccountId;
+  phoneRequest = pywebview.api.get_phone_bridge().then(function (info) {
+    if (info && info.account && info.account.id !== currentAccountId) {
+      if (currentAccountId && requestedAccount !== currentAccountId) setTimeout(refresh_phone_ui, 100);
+      return;
+    }
+    render_phone_device(info);
+  }).catch(function () {}).finally(function () { phoneRequest = null; });
+  return phoneRequest;
 }
 
 function render_phone_device(info) {
@@ -2122,7 +2163,7 @@ function render_phone_device(info) {
       runAll.textContent = t('phone.run_all_short');
       runAll.title = t('phone.run_all');
       runAll.addEventListener('click', function () {
-        pywebview.api.send_phone_job('all').then(function (r) {
+        pywebview.api.send_phone_job('all', phone.id).then(function (r) {
           if (!r || !r.ok) show_toast((r && r.error) || t('phone_offline_toast'), 'warning');
           else show_toast(t('phone_all_sent'), 'success');
         });
@@ -2133,7 +2174,7 @@ function render_phone_device(info) {
       ask.textContent = t('checkin');
       ask.title = t('checkin');
       ask.addEventListener('click', function () {
-        pywebview.api.send_phone_job('checkin').then(function (r) {
+        pywebview.api.send_phone_job('checkin', phone.id).then(function (r) {
           if (!r || !r.ok) show_toast((r && r.error) || t('phone_offline_toast'), 'warning');
           else show_toast(t('checkin_sent'), 'success');
         });
@@ -2144,7 +2185,7 @@ function render_phone_device(info) {
       claimBtn.textContent = t('phone.daily');
       claimBtn.title = t('phone.daily');
       claimBtn.addEventListener('click', function () {
-        pywebview.api.send_phone_job('daily').then(function (r) {
+        pywebview.api.send_phone_job('daily', phone.id).then(function (r) {
           if (!r || !r.ok) show_toast((r && r.error) || t('phone_offline_toast'), 'warning');
           else show_toast(t('phone_all_sent'), 'success');
         });
@@ -2154,7 +2195,7 @@ function render_phone_device(info) {
       news.className = 'phone-mini';
       news.textContent = t('news');
       news.addEventListener('click', function () {
-        pywebview.api.send_phone_job('news').then(function (r) {
+        pywebview.api.send_phone_job('news', phone.id).then(function (r) {
           if (!r || !r.ok) show_toast((r && r.error) || t('phone_offline_toast'), 'warning');
           else show_toast(t('news_sent'), 'success');
         });
@@ -2204,12 +2245,15 @@ function render_phone_device(info) {
         }
       }
       if (metaEl) {
-        metaEl.textContent = info.public_url || info.tunnel === 'error'
+        metaEl.textContent = info.public_url || info.tunnel !== 'starting'
           ? t('pair.ready')
           : t('pair.waiting');
       }
-    } else if (phones.some(function (p) { return p.online; })) {
-      if (metaEl) metaEl.textContent = t('phone_online_close');
+    } else {
+      if (codeEl) codeEl.textContent = '------';
+      const qr = document.getElementById('phone_pair_qr');
+      if (qr) { qr.hidden = true; qr.removeAttribute('src'); }
+      if (metaEl) metaEl.textContent = phones.some(p => p.online) ? t('phone_online_close') : t('pair_failed');
     }
   }
 }

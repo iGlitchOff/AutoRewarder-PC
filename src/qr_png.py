@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import io
+from functools import lru_cache
 
 
+@lru_cache(maxsize=2)
 def qr_data_url(payload: str) -> str:
     payload = str(payload or "")
     if not payload:

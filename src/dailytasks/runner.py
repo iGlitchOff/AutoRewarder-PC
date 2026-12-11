@@ -597,7 +597,9 @@ class DailySet:
 
     # -- Top-level entry point -------------------------------------------------
 
-    def perform_daily_set(self, driver, human, stop_event=None, variant=None):
+    def perform_daily_set(
+        self, driver, human, stop_event=None, variant=None, on_ready=None
+    ):
         """
         Run the Daily Set for this account, dispatching to the legacy or the
         new-dashboard handler based on the resolved dashboard variant.
@@ -630,6 +632,8 @@ class DailySet:
 
         if variant == "auto":
             variant = self._detect_variant(driver)
+            if on_ready is not None:
+                on_ready()
             self._log(f"Auto-detected Rewards dashboard: {variant}")
 
         if variant == "new":

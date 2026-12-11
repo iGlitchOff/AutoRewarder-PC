@@ -9,11 +9,8 @@ without bringing up the pywebview GUI.
 """
 
 import argparse
-import math
 import os
-import random
 import sys
-import time
 from datetime import date, datetime
 
 from src.api import AutoRewarderAPI
@@ -78,96 +75,6 @@ def make_account_logger(account_label):
 
 
 # ---------------------------------------------------------------------------
-# Run helpers
-# ---------------------------------------------------------------------------
-
-
-def _run_once(api, pc, mobile, account_log):
-    """
-    Single burst: PC then Mobile, all in one go.
-
-    Args:
-        api: AutoRewarderAPI instance (must already be headless-configured)
-        pc: number of PC queries to run
-        mobile: number of Mobile queries to run
-        account_log: logger function for the current account
-    """
-    account_log(f"Single run: PC={pc}, Mobile={mobile}")
-    try:
-        api.main(int(pc), int(mobile), run_context="scheduled")
-    except Exception as e:
-        account_log(f"[ERROR] Run failed: {e}")
-
-
-def _run_scheduled(api, pc, mobile, duration_hours, queries_per_hour, account_log):
-    """
-    Drip-feed `pc + mobile` queries across `duration_hours` at ~queries_per_hour.
-    """
-    pc = int(pc)
-    mobile = int(mobile)
-    total = pc + mobile
-    duration_hours = float(duration_hours)
-    qph = int(queries_per_hour) if queries_per_hour else 0
-
-    account_log(
-        f"Scheduled run: PC={pc}, Mobile={mobile} over {duration_hours}h (qph={qph})"
-    )
-
-    if total <= 0:
-        account_log("Nothing scheduled (PC + Mobile = 0).")
-        return
-
-    if qph > 0:
-        raw_batch = qph // 6  # ~10-minute batches
-    else:
-        raw_batch = total // max(1, int(duration_hours * 2))
-    per_batch = max(1, min(10, raw_batch))
-
-    num_batches = math.ceil(total / per_batch)
-    total_seconds = duration_hours * 3600
-    interval = total_seconds / max(num_batches, 1)
-
-    account_log(
-        f"Planning {num_batches} batches of ~{per_batch} queries, interval ~{interval:.1f}s"
-    )
-
-    pc_left = pc
-    mobile_left = mobile
-
-    for i in range(num_batches):
-        if pc_left > 0:
-            batch_pc = min(per_batch, pc_left)
-            batch_mobile = 0
-        else:
-            batch_pc = 0
-            batch_mobile = min(per_batch, mobile_left)
-
-        if batch_pc == 0 and batch_mobile == 0:
-            break
-
-        account_log(
-            f"Batch {i+1}/{num_batches}: PC={batch_pc}, Mobile={batch_mobile} "
-            f"(PC left {pc_left}, Mobile left {mobile_left})"
-        )
-        try:
-            api.main(batch_pc, batch_mobile, run_context="scheduled")
-        except Exception as e:
-            account_log(f"[ERROR] Batch {i+1} failed: {e}")
-
-        pc_left -= batch_pc
-        mobile_left -= batch_mobile
-
-        if pc_left <= 0 and mobile_left <= 0:
-            break
-
-        sleep_time = max(5.0, interval * random.uniform(0.75, 1.25))
-        account_log(f"Sleeping {sleep_time:.1f}s until next batch")
-        time.sleep(sleep_time)
-
-    account_log("Scheduled run complete.")
-
-
-# ---------------------------------------------------------------------------
 # API bootstrap
 # ---------------------------------------------------------------------------
 
@@ -206,16 +113,6 @@ def _resolve_account(api, token):
         if acc["id"] == token or acc["label"].strip().lower() == token.strip().lower():
             return acc
     return None
-
-
-def _mark_triggered_today(account_id):
-    """
-    Set `last_triggered_date` on the account's schedule to today.
-    """
-    meta = AccountMetaManager(account_id)
-    sched = meta.get_schedule()
-    sched["last_triggered_date"] = date.today().isoformat()
-    meta.set_schedule(sched)
 
 
 # ---------------------------------------------------------------------------
@@ -276,23 +173,13 @@ def _run_account(api, acc, pc_override=None, mobile_override=None, force=False):
     if api.stats is not None:
         api.stats._logger = account_log
 
-    if pc_override is None and mobile_override is None:
-        _mark_triggered_today(aid)
-
-    if sched.get("advancedScheduling") and (
-        pc_override is None and mobile_override is None
-    ):
-        _run_scheduled(
-            api,
-            pc,
-            mobile,
-            sched.get("runDuration", 3),
-            sched.get("queriesPerHour", 10),
-            account_log,
-        )
-    else:
-        _run_once(api, pc, mobile, account_log)
-
+    # The API owns batching and records the date only after the run finishes.
+    # Splitting here too restarted the schedule and the daily tasks per batch.
+    try:
+        api.main(pc, mobile, run_context="scheduled")
+    except Exception as error:
+        account_log(f"[ERROR] Run failed: {error}")
+        return False
     return True
 
 

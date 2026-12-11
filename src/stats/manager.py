@@ -1,17 +1,8 @@
 """
 Statistics storage + points-balance scraping for a single account.
 
-Two complementary data sources feed the dashboard (see the design choice in
-the GUI):
-
-  * Activity counters — exact counts of PC / Mobile searches and Daily Set
-    cards completed, accumulated from each run. These drive an *estimated*
-    points figure (counters x per-item constants) used as a fallback when the
-    real balance can't be scraped.
-  * Real balance — the actual "available points" number scraped from
-    rewards.bing.com at the end of a run that visits it. This is the source of
-    truth for the total, and successive scrapes give the points delta for a
-    session.
+Activity counts and historical estimates are kept separately from observed
+balances. Only the latter can contribute to the verified daily increase.
 
 Persistence mirrors HistoryManager: atomic temp-file writes and graceful
 recovery (back up + reset) when the JSON file is unreadable.
@@ -21,14 +12,13 @@ import json
 import os
 import tempfile
 import time
-from contextlib import contextmanager
 from datetime import datetime
 from functools import wraps
 from urllib.parse import urlsplit
 
-# Microsoft Rewards awards roughly these points per item. Used ONLY for the
-# estimated-points figure shown when no real balance has been scraped yet;
-# the scraped balance always takes precedence as the source of truth.
+from ..storage import file_lock
+
+# Legacy estimates retained for compatibility with existing stats files.
 POINTS_PER_SEARCH = 3
 POINTS_PER_CARD = 10
 
@@ -46,9 +36,13 @@ _DAILY_KEEP = 90
 # what each selector matched, logged when value is null so the real (locale-
 # and version-dependent) DOM can be diagnosed without a live debugger.
 # Defensive throughout: any DOM shift just yields a null value and the caller
-# falls back to the estimate rather than crashing.
+# keeps the last confirmed reading.
 _SCRAPE_BALANCE_JS = r"""
 return (function () {
+  if (location.protocol !== 'https:' ||
+      !['bing.com', 'www.bing.com', 'rewards.bing.com'].includes(location.hostname)) {
+    return {value: null, via: null, candidates: []};
+  }
   function toInt(raw) {
     if (raw == null) return null;
     var s = String(raw).trim();
@@ -226,7 +220,7 @@ def scrape_points_balance(driver, logger=None):
 def _serialized_stats(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
-        with self._file_lock():
+        with file_lock(self.stats_file):
             return method(self, *args, **kwargs)
 
     return wrapped
@@ -343,52 +337,12 @@ class StatsManager:
         # per-run `runs` list left in an older stats.json.
         daily = data.get("daily")
         if isinstance(daily, dict):
-            merged["daily"] = self._trim_daily(dict(daily))
+            merged["daily"] = self._trim_daily(
+                {key: value for key, value in daily.items() if isinstance(value, dict)}
+            )
         elif isinstance(data.get("runs"), list):
             merged["daily"] = self._trim_daily(self._daily_from_runs(data["runs"]))
         return merged
-
-    @contextmanager
-    def _file_lock(self):
-        """Serialize account stats across the GUI, scheduler, and companion."""
-        directory = os.path.dirname(os.path.abspath(self.stats_file))
-        os.makedirs(directory, exist_ok=True)
-        with open(self.stats_file + ".lock", "a+b") as lock:
-            if os.name == "nt":
-                import msvcrt
-
-                def acquire():
-                    lock.seek(0)
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-
-                def release():
-                    lock.seek(0)
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
-
-            else:
-                import fcntl
-
-                def acquire():
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-                def release():
-                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
-
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    acquire()
-                    break
-                except OSError as err:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(
-                            "Statistics storage is temporarily busy."
-                        ) from err
-                    time.sleep(0.02)
-            try:
-                yield
-            finally:
-                release()
 
     @_serialized_stats
     def get_stats(self):
@@ -442,41 +396,49 @@ class StatsManager:
                 json.dump(data, file, indent=4)
                 file.flush()
                 os.fsync(file.fileno())
-            os.replace(temp_file, self.stats_file)
+            # Windows scanners can briefly hold either file after close.
+            # Retry only the atomic replacement, never the counter updates.
+            for attempt in range(5):
+                try:
+                    os.replace(temp_file, self.stats_file)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.025 * 2**attempt)
         finally:
             if temp_file and os.path.exists(temp_file):
                 os.unlink(temp_file)
 
-    def _ensure_day_start_balance(self, stats, new_balance):
-        """Remember the first known balance of the local day.
-
-        Earned today = current balance minus this snapshot, so interrupted
-        test runs still add up instead of resetting per session.
-        """
-        if new_balance is None:
-            return
-        new_balance = int(new_balance)
-        today = datetime.now().date().isoformat()
-        bucket = stats["daily"].setdefault(
-            today, {"pc": 0, "mobile": 0, "cards": 0, "earn": 0, "quests": 0, "runs": 0}
-        )
+    @staticmethod
+    def observe_balance(stats, value, observed_at):
+        """Apply one PC reading to a snapshot, including in-memory live previews."""
         prior = stats["balance"].get("current")
-        # Guard against unauthenticated 0 scrapes corrupting start_balance
-        if new_balance == 0 and isinstance(prior, int) and prior > 50:
-            return
-        start_bal = bucket.get("start_balance")
-        if start_bal is None or (
-            start_bal == 0 and new_balance > 50 and int(bucket.get("runs") or 0) <= 1
+        if (
+            type(value) is not int
+            or value < 0
+            or observed_at < (stats["balance"].get("updated_at") or "")
         ):
-            if isinstance(prior, int) and prior > 0:
-                bucket["start_balance"] = int(prior)
-            else:
-                bucket["start_balance"] = new_balance
-        bucket["end_balance"] = new_balance
-        if isinstance(bucket.get("start_balance"), int):
-            bucket["verified_points"] = max(
-                0, int(bucket["end_balance"]) - int(bucket["start_balance"])
-            )
+            return False
+        # An unauthenticated page can transiently show zero.
+        if value == 0 and isinstance(prior, int) and prior > 50:
+            return False
+        day = observed_at[:10]
+        bucket = stats["daily"].setdefault(
+            day, {"pc": 0, "mobile": 0, "cards": 0, "earn": 0, "quests": 0, "runs": 0}
+        )
+        # Older versions sometimes inferred a starting balance from activity.
+        # Never carry such an estimate or yesterday's reading into a new day.
+        if (
+            bucket.get("balance_source") != "pc"
+            or type(bucket.get("start_balance")) is not int
+        ):
+            bucket["start_balance"] = value
+            bucket["balance_source"] = "pc"
+        bucket["end_balance"] = value
+        bucket["verified_points"] = max(0, value - bucket["start_balance"])
+        stats["balance"].update(previous=prior, current=value, updated_at=observed_at)
+        return True
 
     @_serialized_stats
     def update_balance(self, balance):
@@ -491,19 +453,11 @@ class StatsManager:
         Returns:
             dict: the updated stats structure (also persisted to disk).
         """
-        if balance is None:
-            return self._read_locked()
-
-        balance = int(balance)
         stats = self._read_locked()
-        prior = stats["balance"].get("current")
-        # Reject bogus 0 scrape if user already had a real positive balance
-        if balance == 0 and isinstance(prior, int) and prior > 50:
+        if not self.observe_balance(
+            stats, balance, datetime.now().isoformat(timespec="seconds")
+        ):
             return stats
-        self._ensure_day_start_balance(stats, balance)
-        stats["balance"]["previous"] = prior
-        stats["balance"]["current"] = balance
-        stats["balance"]["updated_at"] = datetime.now().isoformat(timespec="seconds")
         stats["daily"] = self._trim_daily(stats["daily"])
         self._save_locked(stats)
         return stats
@@ -536,14 +490,18 @@ class StatsManager:
             stats["last_session"] = dict(fresh["last_session"])
         elif scope == "lifetime":
             stats["lifetime"] = dict(fresh["lifetime"])
-        else:  # 'all'
+        elif scope == "all":
+            stats_timestamp = stats["balance"].get("updated_at")
             stats = fresh
             if isinstance(current_bal, int):
                 stats["balance"] = {
                     "current": current_bal,
                     "previous": current_bal,
-                    "updated_at": now_iso,
+                    "updated_at": stats_timestamp,
                 }
+
+        else:
+            raise ValueError("Unknown reset scope")
 
         self._save_locked(stats)
         return stats
@@ -561,6 +519,7 @@ class StatsManager:
         news_reads=0,
         edge_minutes=0,
         balance=None,
+        observed_at=None,
     ):
         """
         Record one completed run: bump lifetime counters, refresh the
@@ -631,14 +590,12 @@ class StatsManager:
         # Balance delta: difference against the previously-stored balance. Only
         # meaningful when we have both a fresh scrape and a prior value.
         points_delta = None
-        if balance is not None:
-            self._ensure_day_start_balance(stats, balance)
-            prior = stats["balance"]["current"]
-            if isinstance(prior, int):
-                points_delta = balance - prior
-            stats["balance"]["previous"] = prior
-            stats["balance"]["current"] = balance
-            stats["balance"]["updated_at"] = now_iso
+        prior = stats["balance"]["current"]
+        if (
+            self.observe_balance(stats, balance, observed_at or now_iso)
+            and type(prior) is int
+        ):
+            points_delta = balance - prior
 
         stats["last_session"] = {
             "ended_at": now_iso,
@@ -686,9 +643,9 @@ class StatsManager:
     @_serialized_stats
     def record_phone_activity(self, kind, points_gained=0, count=1, new_balance=None):
         """
-        Record mobile companion activity (Check-in, Read-to-Earn News, Daily Set)
-        directly into today's chart bucket and lifetime totals so phone points
-        immediately appear on the PC dashboard chart and 'Earned today' tile.
+        Merge cumulative phone counters once per day. A phone can report
+        activity, but its free-form text cannot verify the PC account balance.
+        The new_balance parameter remains for compatibility with older callers.
         """
         stats = self._read_locked()
         now_iso = datetime.now().isoformat(timespec="seconds")
@@ -722,9 +679,6 @@ class StatsManager:
                 bucket["phone_points"] = (
                     int(bucket.get("phone_points") or 0) + added_pts
                 )
-            elif pts > 0:
-                added_pts = pts
-                bucket["phone_points"] = max(int(bucket.get("phone_points") or 0), pts)
         elif kind == "news":
             prev_news = int(bucket.get("news") or 0)
             target_news = max(
@@ -733,12 +687,8 @@ class StatsManager:
             diff_news = max(0, target_news - prev_news)
             bucket["news"] = target_news
             lifetime["news_reads"] = int(lifetime.get("news_reads") or 0) + diff_news
-            target_news_pts = pts if pts > 0 else (target_news * 3)
-            prev_phone_pts = int(bucket.get("phone_points") or 0)
-            checkin_pts = 5 if int(bucket.get("checkins") or 0) > 0 else 0
-            new_phone_pts = max(prev_phone_pts, checkin_pts + target_news_pts)
-            added_pts = max(0, new_phone_pts - prev_phone_pts)
-            bucket["phone_points"] = new_phone_pts
+            added_pts = diff_news * POINTS_PER_SEARCH
+            bucket["phone_points"] = int(bucket.get("phone_points") or 0) + added_pts
         elif kind in ("daily", "daily_set"):
             prev_cards = int(bucket.get("cards") or 0)
             target_cards = max(prev_cards, cnt if cnt > 0 else 3)
@@ -747,45 +697,12 @@ class StatsManager:
             lifetime["daily_cards"] = int(lifetime.get("daily_cards") or 0) + diff_cards
             added_pts = diff_cards * POINTS_PER_CARD
 
-        bucket["runs"] = max(1, int(bucket.get("runs") or 0))
-        if added_pts > 0:
-            bucket["points_estimate"] = (
-                int(bucket.get("points_estimate") or 0) + added_pts
+        if not added_pts:
+            return stats
+        for counter in (bucket, lifetime):
+            counter["points_estimate"] = (
+                int(counter.get("points_estimate") or 0) + added_pts
             )
-            lifetime["points_estimate"] = (
-                int(lifetime.get("points_estimate") or 0) + added_pts
-            )
-            bucket["points_delta"] = int(bucket.get("points_delta") or 0) + added_pts
-
-        if new_balance is not None and int(new_balance) > 0:
-            bal = int(new_balance)
-            prior = stats["balance"].get("current")
-            total_today_est = (
-                int(bucket.get("pc") or 0) * POINTS_PER_SEARCH
-                + int(bucket.get("mobile") or 0) * POINTS_PER_SEARCH
-                + int(bucket.get("phone_points") or 0)
-                + (
-                    int(bucket.get("cards") or 0)
-                    + int(bucket.get("earn") or 0)
-                    + int(bucket.get("quests") or 0)
-                )
-                * POINTS_PER_CARD
-            )
-            start_b = bucket.get("start_balance")
-            if start_b is None or start_b > bal - total_today_est:
-                bucket["start_balance"] = max(0, bal - total_today_est)
-            bucket["end_balance"] = bal
-            bucket["verified_points"] = max(
-                total_today_est,
-                max(0, bal - int(bucket.get("start_balance") or bal)),
-            )
-            stats["balance"]["previous"] = (
-                prior if prior is not None else bucket["start_balance"]
-            )
-            stats["balance"]["current"] = bal
-            stats["balance"]["updated_at"] = now_iso
-
-        stats["last_session"]["ended_at"] = now_iso
         stats["daily"] = self._trim_daily(stats["daily"])
         self._save_locked(stats)
         return stats

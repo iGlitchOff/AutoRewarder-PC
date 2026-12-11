@@ -1,7 +1,7 @@
 [Setup]
 AppName=AutoRewarder
 AppId=AutoRewarder
-AppVersion=4.5.19
+AppVersion=4.6.0
 AppPublisher=iGlitchOff
 AppPublisherURL=https://github.com/iGlitchOff/AutoRewarder-PC
 DefaultDirName={pf}\AutoRewarder

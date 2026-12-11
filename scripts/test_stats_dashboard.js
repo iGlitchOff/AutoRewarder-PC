@@ -9,6 +9,8 @@ async function main() {
   const html = fs.readFileSync(path.join(__dirname, "../gui/dashboard.html"), "utf8");
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   const listeners = {};
+  const chart = { clientWidth: 640, replaceChildren(...columns) { this.columns = columns; } };
+  const empty = {};
   const status = { hidden: true, textContent: "" };
   const timestamp = { textContent: "last verified time" };
   const btn = {
@@ -16,7 +18,7 @@ async function main() {
     querySelector: () => null,
     classList: { toggle() {} },
   };
-  const cache = { derived: { is_estimate: true } };
+  const cache = { account: { id: "a", first_setup_done: true }, derived: { is_estimate: true } };
   let visible = null;
   let liveRefreshes = 0;
   const api = {
@@ -32,8 +34,9 @@ async function main() {
     window: { pywebview: { api }, addEventListener: (name, fn) => { listeners[name] = fn; } },
     document: {
       addEventListener() {},
+      createElement: () => ({ style: {}, append(...children) { this.children = children; } }),
       getElementById(id) {
-        return { refresh_btn: btn, refresh_status: status, total_sub: timestamp }[id] || null;
+        return { runs_chart: chart, runs_empty: empty, refresh_btn: btn, refresh_status: status, total_sub: timestamp }[id] || null;
       },
     },
   };
@@ -50,7 +53,14 @@ async function main() {
   assert.equal(status.textContent, "refresh_error_busy");
   assert.equal(timestamp.textContent, "last verified time");
   assert.equal(visible, cache);
-  console.log("Dashboard opens from cache; busy refresh preserves the timestamp.");
+  context.render_runs_chart({
+    "2026-12-01": { pc: 10, points_estimate: 30 },
+    "2026-12-02": { pc: 10, verified_points: 0 },
+    "2026-12-03": { pc: 10, verified_points: 3 },
+  });
+  assert.deepEqual(chart.columns.map(col => col.children[0].textContent), ["—", "0", "3"]);
+  assert.equal(chart.columns[1].children[1].style.height, "0px");
+  console.log("Cached dashboard, manual refresh and verified chart totals passed.");
 }
 
 main().catch(err => { console.error(err); process.exitCode = 1; });

@@ -4,7 +4,6 @@
 import os
 import runpy
 import sys
-from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 bundle = runpy.run_path(os.path.join(SPECPATH, "scripts", "embed_gui_bundle.py"), run_name="__main__")
 
@@ -27,26 +26,17 @@ if is_windows:
 else:
     hidden_imports += ['PySide6', 'gi']
 
-extra_metadata = []
-for pkg in ('gdown', 'nlpaug'):
-    try:
-        extra_metadata += copy_metadata(pkg)
-    except Exception:
-        pass
-
 a = Analysis(
     ['AutoRewarder.py'],
     pathex=[],
     binaries=[],
     datas=[('gui', 'gui'), ('assets', 'assets'), ('LICENSE', '.'), ('NOTICE', '.')]
-        + collect_data_files('nlpaug')
-        + extra_metadata
         + (bundle["windows_updater_fingerprint"](DISTPATH) if is_windows else []),
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['numpy', 'pandas', 'botocore', 'boto3'],
     noarchive=False,
     optimize=0,
 )

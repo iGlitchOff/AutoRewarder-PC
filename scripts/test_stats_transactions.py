@@ -53,3 +53,24 @@ class StatsTransactionTests(TestCase):
             )
             manager.record_session(pc_searches=1)
             self.assertEqual(manager.get_stats()["lifetime"]["pc_searches"], 1)
+
+    def test_temporary_windows_file_lock_retries_same_snapshot(self):
+        import os
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as root:
+            manager = StatsManager(str(Path(root) / "stats.json"))
+            manager.update_balance(1000)
+            replace = os.replace
+            calls = []
+
+            def busy_once(source, dest):
+                calls.append(source)
+                if len(calls) == 1:
+                    raise PermissionError("brief sharing violation")
+                replace(source, dest)
+
+            with patch("src.stats.manager.os.replace", side_effect=busy_once):
+                manager.record_session(pc_searches=1)
+            self.assertEqual(calls[0], calls[1])
+            self.assertEqual(manager.get_stats()["lifetime"]["pc_searches"], 1)

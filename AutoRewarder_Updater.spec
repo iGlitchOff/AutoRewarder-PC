@@ -5,17 +5,19 @@ a = Analysis(
     ['AutoRewarder_Updater.py'],
     pathex=[],
     binaries=[],
-    datas=[('gui', 'gui'), ('assets', 'assets')],
+    datas=[
+        ('gui/updater.html', 'gui'),
+        ('gui/autorewarder-icon.ico', 'gui'),
+        ('assets/icon.ico', 'assets'),
+    ],
     hiddenimports=['src.utils', 'requests', 'PIL', 'PIL.Image', 'pystray', 'pystray._win32'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['src.api', 'numpy', 'pandas', 'botocore', 'boto3'],
     noarchive=False,
     optimize=0,
 )
-
-a.datas = [x for x in a.datas if not (x[0].startswith('assets/screenshots') or x[0].startswith('assets\\screenshots'))]
 
 pyz = PYZ(a.pure)
 exe = EXE(

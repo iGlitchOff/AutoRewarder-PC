@@ -481,14 +481,9 @@ function applyFound(found) {
   if (found.code && found.code.length === 6 && codeEl) {
     codeEl.value = found.code;
   }
-  if (state.token && found.url && found.code === "-") {
-    if (found.url !== state.base) {
-      state.base = found.url;
-      persist();
-      request("GET", "/me").catch(function () {});
-    }
-    return;
-  }
+  // An unauthenticated discovery beacon cannot redirect a paired credential.
+  // Changing the PC address requires a manual reconnect or a fresh pairing.
+  if (state.token && found.code === "-") return;
   if (found.code && found.code !== "-") {
     setPairStatus(t("phone.pc_found_confirm"));
   } else if (found.url) {
@@ -631,8 +626,6 @@ async function doPair() {
       if (u && urls.indexOf(u) < 0) urls.push(u);
     };
     addUrl(found.url);
-    addUrl(state.lan);
-    addUrl(state.base);
     setPairStatus(t("phone_pairing"));
     let data = null;
     let used = "";
@@ -899,12 +892,6 @@ function detailHasTaskCounter(detail) {
 
 function cleanTaskDetail(detail) {
   const raw = String(detail || "");
-  const balMatch = raw.match(/\|bal=(\d+)/);
-  if (balMatch) {
-    const num = Number(balMatch[1]);
-    const el = document.getElementById("stat_total");
-    if (el && num > 0) el.textContent = num.toLocaleString();
-  }
   return raw.replace(/\|bal=\d+/g, "").trim();
 }
 

@@ -268,6 +268,7 @@ class SearchEngine:
         stop_event=None,
         on_success=None,
         search_delay_range=(4.0, 10.0),
+        on_ready=None,
     ):
         """
         Perform searches on Bing using Selenium WebDriver with human-like behavior.
@@ -327,6 +328,8 @@ class SearchEngine:
                     self._log("Stop requested — halting search loop.")
                     return successful
 
+                if i == 0 and on_ready is not None:
+                    on_ready()
                 searches_since_break += 1
 
                 # Longer break every few searches to mimic human behavior

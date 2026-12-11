@@ -1,7 +1,11 @@
-"""
-AutoRewarder: A Python package to automate Microsoft Rewards.
-"""
-
-from .api import AutoRewarderAPI
+"""AutoRewarder package. Keep the standalone updater independent of Edge."""
 
 __all__ = ["AutoRewarderAPI"]
+
+
+def __getattr__(name):
+    if name == "AutoRewarderAPI":
+        from .api import AutoRewarderAPI
+
+        return AutoRewarderAPI
+    raise AttributeError(name)

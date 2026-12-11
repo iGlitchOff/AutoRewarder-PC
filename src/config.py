@@ -14,7 +14,7 @@ import sys
 # updates while retaining the custom mobile and desktop features.
 GITHUB_VERSION = "4.4"
 # This build is based on GitHub 4.4.
-CURRENT_VERSION = "4.5.19"
+CURRENT_VERSION = "4.6.0"
 REPO = "iGlitchOff/AutoRewarder-PC"
 
 PLATFORM_NAME = platform.system()

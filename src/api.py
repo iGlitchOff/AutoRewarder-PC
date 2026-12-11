@@ -216,6 +216,7 @@ class AutoRewarderAPI:
 
         # Per-run stats accumulators, reset at the start of every main() call.
         self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
+        self._baseline_day = None
         self._last_scraped_balance = None
         self._live_balance_snapshot = None
         # Whether the Daily Set / visual search already ran in this main() call.
@@ -228,12 +229,6 @@ class AutoRewarderAPI:
         self._last_balance_debug = {}
 
         self._rebuild_account_context()
-        try:
-            from .phone_bridge import start_bridge
-
-            start_bridge(self)
-        except Exception as e:
-            self._safe_log(f"[WARNING] Phone bridge failed to start: {e}")
 
         # One-shot migration: lift any pre-existing global schedule (v1 feature)
         # into the per-account meta.json it referenced.
@@ -260,6 +255,23 @@ class AutoRewarderAPI:
 
     def _rebuild_account_context(self):
         """(Re)build the per-account managers based on the currently-selected account."""
+        from .phone_bridge import get_bridge, start_bridge
+
+        bridge = get_bridge()
+        if bridge is not None:
+            with bridge._lock:
+                bridge._clear_pairing()
+                self._load_account_managers()
+                bridge._prune_jobs()
+        else:
+            self._load_account_managers()
+            if self.account_meta is not None and self.account_meta.get_phones():
+                try:
+                    start_bridge(self)
+                except Exception as error:
+                    self._safe_log(f"[WARNING] Phone bridge failed to start: {error}")
+
+    def _load_account_managers(self):
         current_id = self.account_manager.current_id()
 
         if current_id:
@@ -326,7 +338,7 @@ class AutoRewarderAPI:
                 "kind": "microsoft",
                 "message": "Microsoft account setup is not finished.",
             }
-        if self.is_driver_loading:
+        if self.is_driver_loading or self._balance_lock.locked():
             return {
                 "ok": False,
                 "error": "browser_loading",
@@ -499,12 +511,6 @@ class AutoRewarderAPI:
         self._webview_window = window
         self.start_update_check()
         self.start_points_refresh()
-        try:
-            from .phone_bridge import start_bridge
-
-            start_bridge(self)
-        except Exception as e:
-            self._safe_log(f"[WARNING] Phone bridge failed to start: {e}")
 
     def start_points_refresh(self):
         """Keep points refresh explicit instead of launching idle Edge copies."""
@@ -2483,7 +2489,10 @@ class AutoRewarderAPI:
     def get_phone_bridge(self):
         """Account-scoped pairing info for the GUI device row."""
         try:
-            info = self._phone_bridge().info()
+            from .phone_bridge import get_bridge
+
+            bridge = get_bridge()
+            info = bridge.info() if bridge else {"phones": [], "pairing": False}
         except Exception as e:
             return {"ok": False, "error": str(e), "phones": []}
         account = self.account_manager.get_current() or {}
@@ -2506,14 +2515,7 @@ class AutoRewarderAPI:
             return {"ok": False, "error": "no_account"}
         info = self._phone_bridge().begin_pairing()
         info["ok"] = True
-        self.log(
-            f"Phone pairing code {info.get('code')} — LAN {info.get('lan_url')}"
-            + (
-                f" — remote {info.get('public_url')}"
-                if info.get("public_url")
-                else " — remote tunnel starting"
-            )
-        )
+        self.log("Phone pairing opened for this account.")
         return info
 
     def cancel_phone_pairing(self):
@@ -2537,39 +2539,30 @@ class AutoRewarderAPI:
         info["phone_unlinked"] = bool(ok)
         return info
 
-    def send_phone_job(self, kind):
+    def send_phone_job(self, kind, phone_id=None):
         """Queue checkin/news/daily/all for the linked phone. Returns immediately."""
-        job_id = self._phone_bridge().enqueue(str(kind or "checkin"))
+        job_id = self._phone_bridge().enqueue(str(kind or "checkin"), phone_id=phone_id)
         if not job_id:
             return {"ok": False, "error": "no phone linked or phone offline"}
         self.log(f"Queued '{kind}' for the linked phone.")
         return {"ok": True, "id": job_id}
 
     def run_everything(self, pc_count=None, mobile_count=None):
-        """Trigger both the full PC run and all linked phone tasks (Check-in + News + Daily Set)."""
+        """Start one run. Its mobile phase delegates to the linked device."""
         try:
             settings = self.global_settings.get_settings()
             pc = (
                 int(pc_count)
                 if pc_count is not None
-                else int(settings.get("queries_pc") or 15)
+                else int(settings.get("queries_pc", 15))
             )
             mobile = (
                 int(mobile_count)
                 if mobile_count is not None
-                else int(settings.get("queries_mobile") or 15)
+                else int(settings.get("queries_mobile", 15))
             )
         except Exception:
             pc, mobile = 15, 15
-        try:
-            bridge = self._phone_bridge()
-            if bridge and bridge._online_phones():
-                bridge.enqueue("all")
-                self.log(
-                    "Sent 'Automate all (Check-in + News + Daily Set)' to linked phone."
-                )
-        except Exception:
-            pass
         threading.Thread(
             target=self.main,
             args=(pc, mobile, False, "manual"),
@@ -2889,12 +2882,31 @@ class AutoRewarderAPI:
             return {"ok": True, "content": ""}
 
         try:
-            with open(LOG_FILE_PATH, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-                return {
-                    "ok": True,
-                    "content": "".join(lines[-1000:]),
-                }
+            # Bound both the disk read and the webview response even for a
+            # single enormous line. Drop a partial first line at the cut.
+            with open(LOG_FILE_PATH, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                chunks = []
+                lines = 0
+                offset = size
+                lower = max(0, size - 1024 * 1024)
+                while offset > lower and lines <= 1000:
+                    length = min(65536, offset - lower)
+                    offset -= length
+                    f.seek(offset)
+                    chunk = f.read(length)
+                    chunks.append(chunk)
+                    lines += chunk.count(b"\n")
+            tail = b"".join(reversed(chunks))
+            if offset and b"\n" in tail:
+                tail = tail.partition(b"\n")[2]
+            # Limit splitting too, even for a file consisting of empty lines.
+            limit = 1000 + int(tail.endswith(b"\n"))
+            content = b"\n".join(tail.rsplit(b"\n", limit)[-limit:])
+            return {
+                "ok": True,
+                "content": content.decode("utf-8", "replace").replace("\r\n", "\n"),
+            }
         except Exception as e:
             print(f"[ERROR] Error reading background logs: {e}")
             return {
@@ -2929,49 +2941,21 @@ class AutoRewarderAPI:
         data = self._with_inflight_stats(manager.get_stats())
         snapshot = getattr(self, "_live_balance_snapshot", None)
         if snapshot and snapshot[0] is manager and self._run_lock.locked():
-            data["balance"] = {
-                **data["balance"],
-                "current": snapshot[1],
-                "updated_at": snapshot[2],
-            }
+            StatsManager.observe_balance(data, snapshot[1], snapshot[2])
 
         balance = data["balance"]["current"]
         last = data["last_session"]
         is_estimate = balance is None
         total_points = balance
-
         ended_at = last.get("ended_at")
         today = datetime.now().date().isoformat()
-        bucket = (data.get("daily") or {}).get(today) or {}
-        start_bal = bucket.get("start_balance")
-        end_bal = balance if isinstance(balance, int) else bucket.get("end_balance")
-        phone_pts_today = int(bucket.get("phone_points") or 0)
-        est_today = int(bucket.get("points_estimate") or 0)
-        if isinstance(start_bal, int) and isinstance(end_bal, int):
-            if start_bal == 0 and end_bal > 500:
-                today_points = max(
-                    phone_pts_today, est_today, int(bucket.get("points_delta") or 0)
-                )
-            else:
-                today_points = max(
-                    phone_pts_today, est_today, int(end_bal) - int(start_bal)
-                )
-            today_is_estimate = False
-        elif (
-            bucket.get("points_delta") is not None
-            or phone_pts_today > 0
-            or est_today > 0
-        ):
-            today_points = max(
-                phone_pts_today, est_today, int(bucket.get("points_delta") or 0)
-            )
-            today_is_estimate = False
-        elif isinstance(balance, int):
-            today_points = 0
-            today_is_estimate = False
-        else:
-            today_points = None
-            today_is_estimate = True
+        for day in data["daily"].values():
+            # Legacy charts may contain inferred balances from phone reports.
+            if day.get("balance_source") != "pc":
+                day.pop("verified_points", None)
+        bucket = data["daily"].get(today) or {}
+        today_points = bucket.get("verified_points")
+        today_is_estimate = today_points is None
         data["derived"] = {
             "total_points": total_points,
             "is_estimate": is_estimate,
@@ -2983,8 +2967,7 @@ class AutoRewarderAPI:
             "today_is_estimate": today_is_estimate,
         }
 
-        # Per-item point values, so the dashboard can split a day's bar into
-        # searches vs daily without hard-coding the constants.
+        # Retain constants for clients using the older API.
         data["constants"] = {
             "points_per_search": POINTS_PER_SEARCH,
             "points_per_card": POINTS_PER_CARD,
@@ -3004,6 +2987,8 @@ class AutoRewarderAPI:
         """Reset statistics/chart for the current account according to scope."""
         if self.stats is None:
             return None
+        if self._run_lock.locked():
+            raise RuntimeError("Stop the active run before resetting statistics.")
         scope = str(scope or "chart").strip().lower()
         with self._stats_lock:
             self.stats.reset_stats(scope=scope)
@@ -3417,6 +3402,8 @@ class AutoRewarderAPI:
             if not self._balance_lock.acquire(blocking=False):
                 return
             balance_claimed = True
+            if self._run_lock.locked():
+                return
             if (
                 self.account_manager.current_id() != account_id
                 or self.driver_manager is not driver_manager
@@ -3606,7 +3593,10 @@ class AutoRewarderAPI:
         if self.account_manager.current_id() != account_id:
             return
         with self._stats_lock:
-            stats.update_balance(balance)
+            saved = stats.update_balance(balance)
+        if saved["balance"]["current"] != balance:
+            self.log("[INFO] Unconfirmed balance. Keeping the last known total.")
+            return
         self._notify_stats_refresh()
         self.log(f"Points balance updated: {balance:,}")
 
@@ -3635,6 +3625,10 @@ class AutoRewarderAPI:
         # dedicated lock is what actually prevents two refreshes from opening a
         # driver on the same Edge profile at once.
         if not self._balance_lock.acquire(blocking=False):
+            return {"ok": False, "error": "busy"}
+
+        if self._run_lock.locked():
+            self._balance_lock.release()
             return {"ok": False, "error": "busy"}
 
         # Pin to the account that opened the driver so a concurrent account
@@ -3680,7 +3674,9 @@ class AutoRewarderAPI:
         if stats is None or self.account_manager.current_id() != account_id:
             return {"ok": False, "error": "account_changed"}
         with self._stats_lock:
-            stats.update_balance(balance)
+            saved = stats.update_balance(balance)
+        if saved["balance"]["current"] != balance:
+            return {"ok": False, "error": "not_found"}
         self._notify_stats_refresh()
         if not silent:
             self.log(f"Points balance updated: {balance:,}")
@@ -3787,7 +3783,8 @@ class AutoRewarderAPI:
             raw_batch = total // max(1, int(duration_hours * 2))
         per_batch = max(1, min(10, raw_batch))
 
-        num_batches = math.ceil(total / per_batch)
+        # PC and mobile use separate drivers. Each phase has its own partial batch.
+        num_batches = math.ceil(pc / per_batch) + math.ceil(mobile / per_batch)
         total_seconds = duration_hours * 3600
         interval = total_seconds / max(num_batches, 1)
 
@@ -3930,6 +3927,16 @@ class AutoRewarderAPI:
             self.log("[WARNING] A run is already in progress.")
             return
 
+        balance_lock = getattr(self, "_balance_lock", None)
+        if balance_lock is not None and balance_lock.locked():
+            self._run_lock.release()
+            self.log(
+                "[WARNING] A background read is using this profile. Try again shortly."
+            )
+            if self._webview_window:
+                self._webview_window.evaluate_js("enable_start_button()")
+            return
+
         seq = self._run_seq
         self._stop_event.clear()
         if seq != self._run_seq:
@@ -3943,6 +3950,7 @@ class AutoRewarderAPI:
         # Reset per-run stats accumulators. _run_phase / _run_daily_only feed
         # these; _record_session_stats() folds them into stats.json at the end.
         self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
+        self._baseline_day = None
         self._last_scraped_balance = None
         self._live_balance_snapshot = None
         self._daily_set_attempted = False
@@ -3979,17 +3987,8 @@ class AutoRewarderAPI:
                 except Exception:
                     pass
 
-            # Automatically trigger the linked phone's daily tasks in parallel when any PC run starts
-            try:
-                bridge = self._phone_bridge()
-                if bridge and bridge._online_phones():
-                    bridge.enqueue("all")
-                    self.log(
-                        "Triggered linked phone tasks (Check-in + News + Daily Set) automatically."
-                    )
-            except Exception:
-                pass
-
+            # The daily phase owns the tasks. Sending an extra "all" here
+            # duplicates check-in and news and races the desktop Daily Set.
             if daily_only:
                 self._run_daily_only()
                 if not self._stop_event.is_set():
@@ -4037,7 +4036,18 @@ class AutoRewarderAPI:
             if self._stop_event.is_set():
                 self.log("Stopped.")
             else:
-                self.log("Done!")
+                completed = self._session_counts
+                if not daily_only and (
+                    completed["pc"] < pc_count or completed["mobile"] < mobile_count
+                ):
+                    self.log(
+                        f"[WARNING] Partial run · PC {completed['pc']}/{pc_count} · "
+                        f"Mobile {completed['mobile']}/{mobile_count}"
+                    )
+                    return
+                self.log(
+                    "Run finished. Check the balance and task counters for results."
+                )
                 try:
                     self.global_settings.register_successful_run()
                     if self._webview_window:
@@ -4062,13 +4072,35 @@ class AutoRewarderAPI:
         finally:
             # Persist this run's activity + balance before unlocking, so a
             # GUI refresh triggered by enable_start_button() reads fresh stats.
-            self._record_session_stats()
+            try:
+                self._record_session_stats()
+            finally:
+                self._run_lock.release()
             try:
                 if self._webview_window:
                     self._webview_window.evaluate_js("enable_start_button()")
             except Exception:
                 pass
-            self._run_lock.release()
+
+    def _capture_initial_balance(self):
+        """Read the first already-loaded page, without another browser or navigation."""
+        day = datetime.now().date().isoformat()
+        if self.stats is None or getattr(self, "_baseline_day", None) == day:
+            return
+        try:
+            saved = self.stats.get_stats()
+            if saved["daily"].get(day, {}).get("balance_source") != "pc":
+                info = scrape_points_balance_debug(self._driver, include_api=False)
+                value = info.get("value")
+                if type(value) is not int or value < 0:
+                    return
+                with self._stats_lock:
+                    saved = self.stats.update_balance(value)
+                self._notify_stats_refresh()
+            if saved["daily"].get(day, {}).get("balance_source") == "pc":
+                self._baseline_day = day
+        except Exception as error:
+            self._safe_log(f"[WARNING] Starting balance unavailable: {error}")
 
     def _try_scrape_balance(self):
         """
@@ -4084,6 +4116,8 @@ class AutoRewarderAPI:
         except Exception:
             value = None
         if type(value) is int and value >= 0:
+            if value == 0 and (self._last_scraped_balance or 0) > 50:
+                return
             changed = (
                 self._last_scraped_balance != value or not self._live_balance_snapshot
             )
@@ -4116,6 +4150,11 @@ class AutoRewarderAPI:
                     news_reads=self._session_counts.get("news", 0),
                     edge_minutes=self._session_counts.get("edge_minutes", 0),
                     balance=self._last_scraped_balance,
+                    observed_at=(
+                        self._live_balance_snapshot[2]
+                        if self._live_balance_snapshot
+                        else None
+                    ),
                 )
         except Exception as e:
             self.log(f"[WARNING] Failed to record stats: {e}")
@@ -4124,6 +4163,7 @@ class AutoRewarderAPI:
         # Counts are now on disk. Clear in-flight so the GUI refresh (still
         # inside the run lock) cannot overlay them a second time.
         self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
+        self._live_balance_snapshot = None
         self._notify_stats_refresh()
 
     def _report_dashboard_steps(self, live, totals):
@@ -4199,9 +4239,7 @@ class AutoRewarderAPI:
             == 0
         ):
             return data
-        import copy
-
-        data = copy.deepcopy(data)
+        # get_stats returns a fresh, account-local snapshot on every call.
         estimate = (pc + mobile) * POINTS_PER_SEARCH + (
             cards + earn + quests
         ) * POINTS_PER_CARD
@@ -4253,15 +4291,6 @@ class AutoRewarderAPI:
                 )
             except Exception:
                 pass
-        if self._stats_window:
-            try:
-                self._stats_window.evaluate_js(
-                    "pywebview.api.get_stats().then(function(s){"
-                    "if (typeof render_current_stats==='function') render_current_stats(s);"
-                    "})"
-                )
-            except Exception:
-                pass
 
     def _notify_stats_refresh(self):
         """Ask the main GUI and the Statistics dashboard window (if open) to refresh."""
@@ -4275,10 +4304,7 @@ class AutoRewarderAPI:
         if getattr(self, "_stats_window", None) is not None:
             try:
                 self._stats_window.evaluate_js(
-                    "if (window.pywebview && pywebview.api && typeof render_current_stats === 'function') {"
-                    "  pywebview.api.get_stats().then(render_current_stats);"
-                    "  pywebview.api.get_all_stats().then(render_accounts);"
-                    "}"
+                    "if (typeof refresh_dashboard === 'function') refresh_dashboard();"
                 )
             except Exception:
                 pass
@@ -4363,7 +4389,10 @@ class AutoRewarderAPI:
                     stop_event=self._stop_event,
                 )
                 success = self.daily_set.perform_daily_set(
-                    self._driver, human, stop_event=self._stop_event
+                    self._driver,
+                    human,
+                    stop_event=self._stop_event,
+                    on_ready=self._capture_initial_balance,
                 )
                 if not self._check_driver_alive():
                     self.log("Browser window closed — stopping tasks.")
@@ -4436,25 +4465,13 @@ class AutoRewarderAPI:
 
         self.log("=== [7/8] + [8/8] Mobile app — verifying live counters ===")
         tasks = BingAppTasks(logger=self.log)
-        phone_claim = self._phone_try("claim", timeout=75)
-        if phone_claim is not None and phone_claim.get("ok"):
-            self.log(
-                f"[7/8] Mobile claim — completed on linked phone ({phone_claim.get('detail') or 'ok'})."
-            )
-            self._report("Mobile claim", True, phone_claim.get("detail") or "by phone")
         phone_checkin = self._phone_try("checkin", timeout=90)
         if phone_checkin is not None:
             if phone_checkin.get("ok"):
                 self.log("[7/8] Mobile check-in — completed on the linked phone.")
-                self._session_counts["checkins"] += 1
-                self.daily_set.mark_checkin_as_completed()
                 self._report(
                     "Check-in", True, phone_checkin.get("detail") or "by phone"
                 )
-                try:
-                    self.daily_set.save_live_snapshot({"checkin": [1, 1]})
-                except Exception:
-                    pass
             else:
                 self.log(
                     "[7/8] Mobile check-in — phone did not finish: "
@@ -4466,12 +4483,12 @@ class AutoRewarderAPI:
                     phone_checkin.get("detail") or "phone job failed",
                 )
             self._notify_progress()
+        if self._stop_event.is_set():
+            return
         phone_news = self._phone_try("news", timeout=120)
         if phone_news is not None:
             if phone_news.get("ok"):
-                self.log("[8/8] News — credited on the linked phone.")
-                self._session_counts["news"] += 1
-                self.daily_set.mark_news_as_completed()
+                self.log("[8/8] News — the linked phone reported completion.")
                 self._report("News", True, phone_news.get("detail") or "by phone")
             else:
                 self.log(
@@ -4481,7 +4498,9 @@ class AutoRewarderAPI:
                     "News", "skip", phone_news.get("detail") or "phone job failed"
                 )
             self._notify_progress()
-        if phone_checkin is not None and phone_news is not None:
+        if self._stop_event.is_set() or (
+            phone_checkin is not None and phone_news is not None
+        ):
             return
 
         if phone_checkin is None or phone_news is None:
@@ -4519,16 +4538,15 @@ class AutoRewarderAPI:
             else:
                 self.log("[7/8] Mobile check-in — counter not readable, will try.")
 
-            if checkin_done:
+            if phone_checkin is None and checkin_done:
                 self.log("[7/8] Mobile check-in — already complete, skipping.")
-                self._session_counts["checkins"] += 1
                 self.daily_set.mark_checkin_as_completed()
                 self._report(
                     "Check-in",
                     True,
                     f"{checkin[0]}/{checkin[1]} already complete",
                 )
-            elif not self._stop_event.is_set():
+            elif phone_checkin is None and not self._stop_event.is_set():
                 ok = tasks.daily_checkin(self._driver, stop_event=self._stop_event)
                 live_after = tasks.read_live_app_progress(
                     self._driver, stop_event=self._stop_event
@@ -4541,7 +4559,6 @@ class AutoRewarderAPI:
                     and int(after[1]) > 0
                 )
                 if ok or done_now:
-                    self._session_counts["checkins"] += 1
                     self.daily_set.mark_checkin_as_completed()
                     self.log("[7/8] Mobile check-in — complete.")
                     self._report("Check-in", True, "1/1")
@@ -4585,17 +4602,16 @@ class AutoRewarderAPI:
                 and int(news_frac[1]) > 0
                 and int(news_frac[0]) >= int(news_frac[1])
             )
-            if news_done:
+            if phone_news is None and news_done:
                 self.log(
                     f"[8/8] News — already complete on phone client "
                     f"({news_frac[0]}/{news_frac[1]}), skipping."
                 )
-                self._session_counts["news"] += 1
                 self.daily_set.mark_news_as_completed()
                 self._report(
                     "News", True, f"{news_frac[0]}/{news_frac[1]} already complete"
                 )
-            elif not self._stop_event.is_set():
+            elif phone_news is None and not self._stop_event.is_set():
                 self.log(
                     "[8/8] News — claiming Read-to-Earn via Bing mobile OAuth DAPI..."
                 )
@@ -4608,7 +4624,6 @@ class AutoRewarderAPI:
                 except Exception:
                     pass
                 if ok:
-                    self._session_counts["news"] += 10
                     self.daily_set.mark_news_as_completed()
                     if self.stats is not None:
                         with self._stats_lock:
@@ -4634,7 +4649,11 @@ class AutoRewarderAPI:
                     )
                 self._notify_progress()
 
-            if not self._stop_event.is_set() and not checkin_done:
+            if (
+                phone_checkin is None
+                and not self._stop_event.is_set()
+                and not checkin_done
+            ):
                 ok = tasks.bing_app_streak(self._driver, stop_event=self._stop_event)
                 if ok:
                     self.log("Bing app streak session finished.")
@@ -4762,9 +4781,7 @@ class AutoRewarderAPI:
         )
 
         if not queries:
-            from .utils import humanize_queries
-
-            return humanize_queries(static)
+            return static[:count]
 
         seen = set(queries)
         extra = [q for q in static if q not in seen][: count - len(queries)]
@@ -4986,6 +5003,7 @@ class AutoRewarderAPI:
                 mobile=mobile,
                 stop_event=self._stop_event,
                 on_success=_on_search,
+                on_ready=self._capture_initial_balance,
                 search_delay_range=search_delay_range,
             )
             self._report(
@@ -5032,7 +5050,10 @@ class AutoRewarderAPI:
                     stop_event=self._stop_event,
                 )
                 success = self.daily_set.perform_daily_set(
-                    self._driver, human, stop_event=self._stop_event
+                    self._driver,
+                    human,
+                    stop_event=self._stop_event,
+                    on_ready=self._capture_initial_balance,
                 )
                 ran_daily_set = True
                 self._daily_set_attempted = True

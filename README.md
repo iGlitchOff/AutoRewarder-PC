@@ -2,7 +2,7 @@
 
 AutoRewarder PC es la aplicación de Windows que centraliza las búsquedas y tareas de Microsoft Rewards desde una interfaz gráfica. También puede coordinarse con la aplicación móvil para enviar comandos, consultar el estado del teléfono y ejecutar las búsquedas móviles disponibles.
 
-> Versión documentada: **4.5.7**<br>
+> Versión documentada: **4.6.0**<br>
 > Repositorio de esta distribución: [iGlitchOff/AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC)
 
 ## Qué hace
@@ -14,7 +14,7 @@ La aplicación permite:
 - Ejecutar tareas diarias, check-in, noticias y actividades disponibles en Rewards.
 - Ejecutar tareas de Visual Search cuando Microsoft las ofrece.
 - Consultar puntos actuales, actividad, historial de búsquedas y resultados de cada ejecución.
-- Mantener la puntuación actualizada aunque no haya una ejecución activa.
+- Consultar la hora del último saldo leído y actualizarlo manualmente desde Estadísticas.
 - Vincular un teléfono Android mediante QR o código manual.
 - Enviar al teléfono acciones como iniciar búsquedas, detener una ejecución y abrir Bing o Edge.
 - Consultar actualizaciones de PC y móvil desde la propia aplicación.
@@ -131,15 +131,16 @@ Las tareas dependen del país y de lo que Microsoft muestre en ese momento. Una 
 
 ### Revisar puntos e historial
 
-- **Stats** muestra el saldo y los contadores conocidos.
+- **Estadísticas** muestra la última lectura del saldo y su fecha. Abrir el panel no inicia Edge. Pulsa **Actualizar saldo** para solicitar una lectura nueva.
 - **History** registra consultas, fecha, hora y estado.
-- La actualización de puntos puede ejecutarse aunque no haya una run activa.
+- **Aumento de hoy** muestra la diferencia positiva entre el último saldo y la primera lectura del día en el PC. Un canje puede reducir esa diferencia. Para medir una sesión desde el inicio, actualiza el saldo antes de empezar.
+- El gráfico muestra **0** si no hay aumento y **—** cuando falta una referencia fiable. Los días antiguos conservan sus contadores de actividad. Las estimaciones previas y los mensajes del teléfono no acreditan puntos.
 
 Si Microsoft pide volver a iniciar sesión, completa el proceso en Edge y vuelve a consultar las estadísticas.
 
 ## Vincular el teléfono Android
 
-La aplicación PC y la aplicación Android deben usar la misma red local cuando se utiliza el descubrimiento automático.
+Usa una red local de confianza. La comunicación local usa HTTP. El servicio del teléfono arranca al abrir la vinculación o al cargar una cuenta con teléfonos guardados. El túnel público queda desactivado de forma predeterminada. Para habilitarlo de forma explícita, inicia la aplicación con la variable de entorno `AR_REMOTE_TUNNEL=1`. Esa opción permite descargar y ejecutar el cliente de túnel y exponer el servicio por Internet.
 
 1. En PC abre **Account > Link phone**.
 2. Deja visible el QR.
@@ -148,6 +149,8 @@ La aplicación PC y la aplicación Android deben usar la misma red local cuando 
 5. Acepta el permiso de cámara cuando Android lo solicite.
 6. Apunta al QR y espera la confirmación.
 7. Comprueba en PC que el teléfono aparece como conectado.
+
+El código pertenece a la cuenta activa y caduca a los diez minutos, al cancelar, al generar otro código o tras un uso. Si cambias de cuenta, vincula el teléfono a la cuenta que quieras controlar. Si cambia la dirección del PC, vuelve a conectar manualmente o genera un QR nuevo.
 
 Si el descubrimiento no funciona, usa el código manual mostrado por la aplicación. Una VPN, una red de invitados, el aislamiento Wi-Fi o un firewall pueden impedir la conexión local.
 
@@ -236,11 +239,15 @@ pip install -r requirements.txt
 python AutoRewarder.py
 ```
 
-Compilar el ejecutable:
+Para comprobar el proyecto, ejecuta `python -m unittest discover -s scripts -p "test_*.py"` y `node scripts/test_stats_dashboard.js`.
+
+Para compilar y empaquetar las dos ediciones de Windows, instala PyInstaller en el entorno activo y construye el actualizador primero.
 
 ```powershell
-python scripts/embed_gui_bundle.py
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean AutoRewarder.spec
+python -m PyInstaller --noconfirm --clean AutoRewarder_Updater.spec
+python -m PyInstaller --noconfirm --clean AutoRewarder.spec
+python -m PyInstaller --noconfirm --clean AutoRewarder_Portable.spec
+python scripts/package_windows.py 4.6.0
 ```
 
 Crear el instalador requiere Inno Setup 6:
