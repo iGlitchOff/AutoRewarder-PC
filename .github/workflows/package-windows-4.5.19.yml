@@ -1,0 +1,73 @@
+name: Package Windows 4.5.19
+on:
+  push:
+    branches: [release/windows-4.5.19]
+    paths: [.github/workflows/package-windows-4.5.19.yml]
+permissions:
+  contents: read
+concurrency:
+  group: package-windows-4.5.19
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'e20700f672284f030a027cb6b4f40c418321c617'
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Install build tools
+        run: python -m pip install -r requirements-dev.txt pyinstaller==6.19.0 gdown==6.5.2
+      - name: Verify sources
+        run: |
+          python -m unittest discover -s scripts -p "test_*.py"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m black --check .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m flake8 .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m mypy .
+      - name: Build updater and Windows editions
+        run: |
+          python -m PyInstaller --noconfirm AutoRewarder_Updater.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm AutoRewarder.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm AutoRewarder_Portable.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/package_windows.py 4.5.19
+      - name: Check archive integrity
+        run: |
+          python -m zipfile -t release-assets/AutoRewarder.Windows.v4.5.19.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m zipfile -t release-assets/AutoRewarder.Windows.Portable.v4.5.19.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoRewarder-Windows-4.5.19
+          path: release-assets/*.zip
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AutoRewarder-Windows-4.5.19
+          path: release-assets
+      - name: Publish Windows release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create v4.5.19 --repo iGlitchOff/AutoRewarder-PC
+          --target e20700f672284f030a027cb6b4f40c418321c617 --title 'v4.5.19'
+          --notes 'Maintenance release: Python formatting corrected without changing application logic. Includes standard and portable Windows packages.'
+          release-assets/AutoRewarder.Windows.v4.5.19.zip
+          release-assets/AutoRewarder.Windows.Portable.v4.5.19.zip
