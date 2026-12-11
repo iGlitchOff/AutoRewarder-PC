@@ -3518,6 +3518,12 @@ class AutoRewarderAPI:
                     break
                 time.sleep(0.2)
 
+            # Allow transient sign-in redirects to finish during the DOM polls.
+            # If still at login, a second navigation cannot resolve it.
+            if info.get("error") == "sign_in":
+                self.log("[WARNING] Microsoft sign-in required. Last balance retained.")
+                return None
+
             # If the root already redirected onto the dashboard, do not navigate there twice.
             try:
                 if (
@@ -3582,6 +3588,8 @@ class AutoRewarderAPI:
                 self._set_stats_loading(False)
         # Region and membership level are independent of whether the balance
         # selector happened to be available during this page load.
+        if self._last_balance_debug.get("error") == "sign_in":
+            return
         self._capture_rewards_profile(driver)
         if balance is None:
             self.log(
@@ -3642,6 +3650,8 @@ class AutoRewarderAPI:
         try:
             driver = driver_manager.setup_driver(headless=True, background=True)
             balance = self._fetch_balance_with_driver(driver)
+            if balance is None and self._last_balance_debug.get("error") == "sign_in":
+                return {"ok": False, "error": "sign_in"}
         except Exception as e:
             self.log(f"[WARNING] Balance refresh failed: {e}")
             return {"ok": False, "error": "driver"}

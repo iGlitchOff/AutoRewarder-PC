@@ -13,8 +13,8 @@ import sys
 # Compared to GitHub release tags. This local build includes the compatible 4.4
 # updates while retaining the custom mobile and desktop features.
 GITHUB_VERSION = "4.4"
-# This build is based on GitHub 4.4.
-CURRENT_VERSION = "4.6.0"
+# Fork releases increment only the patch number on this upstream base.
+CURRENT_VERSION = f"{GITHUB_VERSION}.10"
 REPO = "iGlitchOff/AutoRewarder-PC"
 
 PLATFORM_NAME = platform.system()

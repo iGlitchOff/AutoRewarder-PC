@@ -26,6 +26,11 @@ def release_is_newer(latest, current):
     return _version(latest) > _version(current)
 
 
+def _retired_pc_tag(tag):
+    """These published Windows builds predate the correction to v4.4.10."""
+    return bool(re.fullmatch(r"v4\.(?:5\.(?:[0-9]|1[0-9])|6\.0)", str(tag)))
+
+
 def github_latest_release(repo, logger=None):
     """Return the latest public GitHub release metadata for ``repo``."""
     try:
@@ -45,7 +50,7 @@ def github_latest_release(repo, logger=None):
             return None
         data = response.json()
         tag = str(data.get("tag_name") or "").strip()
-        if not tag:
+        if not tag or (repo.casefold() == REPO.casefold() and _retired_pc_tag(tag)):
             return None
         assets = data.get("assets") or []
         downloadable = [
@@ -262,7 +267,7 @@ def check_for_updates(logger=None):
         )
         if response.status_code == 200:
             latest = response.json().get("tag_name")
-            if latest:
+            if latest and not _retired_pc_tag(latest):
                 return release_is_newer(latest, CURRENT_VERSION), latest
         elif response.status_code == 429:
             if logger:

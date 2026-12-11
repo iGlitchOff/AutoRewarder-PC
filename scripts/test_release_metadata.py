@@ -3,13 +3,31 @@
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from src.config import REPO
+from scripts.package_windows import validate_version
+from src.config import CURRENT_VERSION, REPO
 from src.utils import github_latest_release
 
 
 class LatestReleaseTests(TestCase):
+    def test_package_must_match_installer_and_upstream(self):
+        validate_version(CURRENT_VERSION)
+        with self.assertRaises(ValueError):
+            validate_version("4.6.0")
+
+    def test_no_updates_to_retired_pc_tags_even_with_cached_metadata(self):
+        response = Mock(status_code=200)
+        with patch("src.utils.requests.get", return_value=response):
+            for tag in ("v4.5.0", "v4.5.1", "v4.5.19", "v4.6.0"):
+                response.json.return_value = {"tag_name": tag}
+                self.assertIsNone(github_latest_release(REPO))
+            for tag in ("v4.4.11", "v4.5.20", "v4.6.1"):
+                response.json.return_value = {"tag_name": tag}
+                self.assertEqual(github_latest_release(REPO)["tag"], tag)
+            response.json.return_value = {"tag_name": "v4.6.0"}
+            self.assertIsNotNone(github_latest_release("safarsin/AutoRewarder"))
+
     def test_prefers_exact_package_for_each_edition(self):
-        tag = "v4.5.17"
+        tag = "v4.4.11"
         for portable in (False, True):
             with self.subTest(portable=portable):
                 edition = ".Portable" if portable else ""

@@ -1,10 +1,10 @@
 [Setup]
 AppName=AutoRewarder
 AppId=AutoRewarder
-AppVersion=4.6.0
+AppVersion=4.4.10
 AppPublisher=iGlitchOff
 AppPublisherURL=https://github.com/iGlitchOff/AutoRewarder-PC
-DefaultDirName={pf}\AutoRewarder
+DefaultDirName={localappdata}\Programs\AutoRewarder
 DefaultGroupName=AutoRewarder
 OutputDir=dist
 OutputBaseFilename=AutoRewarder-Setup
@@ -14,7 +14,7 @@ CloseApplications=force
 RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
-PrivilegesRequired=admin
+PrivilegesRequired=lowest
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern dynamic
 DisableWelcomePage=no
@@ -40,7 +40,7 @@ Source: "dist\AutoRewarder-Updater.exe"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{group}\AutoRewarder"; Filename: "{app}\AutoRewarder.exe"; IconFilename: "{app}\AutoRewarder.exe"
 Name: "{group}\Uninstall"; Filename: "{uninstallexe}"; Tasks: not startmenu
-Name: "{commondesktop}\AutoRewarder"; Filename: "{app}\AutoRewarder.exe"; Tasks: desktopicon
+Name: "{userdesktop}\AutoRewarder"; Filename: "{app}\AutoRewarder.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional tasks:"

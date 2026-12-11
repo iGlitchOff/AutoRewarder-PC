@@ -2,7 +2,7 @@
 
 AutoRewarder PC es la aplicación de Windows que centraliza las búsquedas y tareas de Microsoft Rewards desde una interfaz gráfica. También puede coordinarse con la aplicación móvil para enviar comandos, consultar el estado del teléfono y ejecutar las búsquedas móviles disponibles.
 
-> Versión documentada: **4.6.0**<br>
+> Versión documentada: **4.4.10**<br>
 > Repositorio de esta distribución: [iGlitchOff/AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC)
 
 ## Qué hace
@@ -54,6 +54,8 @@ C:\Users\<usuario>\AppData\Local\AutoRewarder
 Si junto al ejecutable ya existe una carpeta `config`, esa instalación guarda ahí sus datos. Conserva ese directorio y el de AppData para mantener cuentas, perfiles e historial.
 
 ## Recuperación manual del actualizador
+
+La versión 4.4.10 incluye los cambios de 4.6.0 y corrige la numeración para seguir la [base 4.4 de Safarsin](https://github.com/safarsin/AutoRewarder/releases/tag/v4.4). Si usas 4.5.0 a 4.5.19 o 4.6.0, instala el ZIP una vez siguiendo estos pasos. Esas versiones solo detectan números mayores. Para recibir actualizaciones sin permisos de administrador, usa la carpeta de usuario <code>%LOCALAPPDATA%\Programs\AutoRewarder</code> y verifica que el acceso directo apunte a esa copia.
 
 1. Cierra AutoRewarder y el helper, incluido su icono en la bandeja.
 2. Guarda una copia de `%LOCALAPPDATA%\AutoRewarder` y, si existe, de la carpeta `config` junto al ejecutable.
@@ -247,7 +249,7 @@ Para compilar y empaquetar las dos ediciones de Windows, instala PyInstaller en 
 python -m PyInstaller --noconfirm --clean AutoRewarder_Updater.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder_Portable.spec
-python scripts/package_windows.py 4.6.0
+python scripts/package_windows.py 4.4.10
 ```
 
 Crear el instalador requiere Inno Setup 6:

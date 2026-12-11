@@ -36,6 +36,45 @@ class LiveBalanceTests(TestCase):
             sum("api_timeout" in call.kwargs for call in scrape.call_args_list), 1
         )
 
+    def test_sign_in_does_not_trigger_second_navigation_or_overwrite_balance(self):
+        import threading
+
+        self.api.account_manager = Mock()
+        self.api.account_meta = Mock()
+        self.api._run_lock = threading.Lock()
+        self.api._balance_lock = threading.Lock()
+        self.api.is_driver_loading = False
+        self.api.stats = Mock()
+        self.api._set_stats_loading = Mock()
+        self.api.driver_manager = Mock()
+        self.api.driver_manager.setup_driver.return_value = self.driver
+        self.driver.current_url = "https://login.live.com/?state=private"
+        with (
+            patch("src.api.time.sleep"),
+            patch(
+                "src.api.scrape_points_balance_debug",
+                return_value={"value": None, "error": "sign_in"},
+            ) as scrape,
+        ):
+            self.assertEqual(
+                self.api.refresh_balance(), {"ok": False, "error": "sign_in"}
+            )
+        self.assertTrue(all(not c.kwargs["include_api"] for c in scrape.call_args_list))
+        self.driver.get.assert_called_once()
+        self.driver.quit.assert_called_once()
+        self.api.stats.update_balance.assert_not_called()
+        self.assertFalse(self.api._balance_lock.locked())
+        self.assertNotIn("private", str(self.api.log.call_args_list))
+
+    def test_transient_login_redirect_can_complete(self):
+        reads = [{"error": "sign_in"}, {"value": 140}]
+        with (
+            patch("src.api.scrape_points_balance_debug", side_effect=reads),
+            patch("src.api.time.sleep"),
+        ):
+            self.assertEqual(self.api._fetch_balance_with_driver(self.driver), 140)
+        self.driver.get.assert_called_once()
+
     def test_missing_or_non_numeric_balance_is_never_published(self):
         with patch("src.api.scrape_points_balance_debug", return_value={"value": True}):
             self.assertIsNone(

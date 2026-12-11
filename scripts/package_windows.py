@@ -2,8 +2,25 @@
 
 import argparse
 import hashlib
+import re
+import runpy
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def validate_version(version):
+    """Require the fork patch to match both its upstream base and installer."""
+    config = runpy.run_path(str(ROOT / "src/config.py"))
+    base = config["GITHUB_VERSION"]
+    if version != config["CURRENT_VERSION"] or not re.fullmatch(
+        re.escape(base) + r"\.[1-9]\d*", version
+    ):
+        raise ValueError(f"Expected {config['CURRENT_VERSION']} on upstream {base}.")
+    installer = (ROOT / "AutoRewarder.iss").read_text(encoding="utf-8")
+    if f"AppVersion={version}" not in installer.splitlines():
+        raise ValueError(f"Set AppVersion={version} in AutoRewarder.iss.")
 
 
 def main():
@@ -12,6 +29,10 @@ def main():
     parser.add_argument("--dist", type=Path, default=Path("dist"))
     parser.add_argument("--output", type=Path, default=Path("release-assets"))
     args = parser.parse_args()
+    try:
+        validate_version(args.version)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     normal = args.dist / "AutoRewarder"
     helper = args.dist / "AutoRewarder-Updater.exe"

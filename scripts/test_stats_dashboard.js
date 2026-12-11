@@ -51,6 +51,9 @@ async function main() {
   await listeners.click();
   assert.equal(liveRefreshes, 1);
   assert.equal(status.textContent, "refresh_error_busy");
+  api.refresh_balance = async () => ({ ok: false, error: "sign_in" });
+  await listeners.click();
+  assert.equal(status.textContent, "refresh_error_sign_in");
   assert.equal(timestamp.textContent, "last verified time");
   assert.equal(visible, cache);
   context.render_runs_chart({

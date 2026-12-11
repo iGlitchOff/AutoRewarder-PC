@@ -39,6 +39,11 @@ _DAILY_KEEP = 90
 # keeps the last confirmed reading.
 _SCRAPE_BALANCE_JS = r"""
 return (function () {
+  if (location.protocol === 'https:' &&
+      ['login.live.com', 'login.microsoftonline.com'].includes(location.hostname)) {
+    // Never copy the sign-in URL, account name or OAuth parameters into diagnostics.
+    return {value: null, error: 'sign_in', candidates: []};
+  }
   if (location.protocol !== 'https:' ||
       !['bing.com', 'www.bing.com', 'rewards.bing.com'].includes(location.hostname)) {
     return {value: null, via: null, candidates: []};
@@ -79,7 +84,7 @@ return (function () {
       if (val != null && val >= 0) {
         return {
           value: val, via: selectors[i], candidates: candidates,
-          url: location.href, title: document.title
+          url: location.origin + location.pathname, title: document.title
         };
       }
     }
@@ -102,14 +107,14 @@ return (function () {
         }
         return {
           value: last, via: 'new-dashboard:availablePoints', candidates: candidates,
-          url: location.href, title: document.title
+          url: location.origin + location.pathname, title: document.title
         };
       }
     }
   } catch (eNext) { /* fall through to null */ }
   return {
     value: null, via: null, candidates: candidates,
-    url: location.href, title: document.title
+    url: location.origin + location.pathname, title: document.title
   };
 })();
 """
@@ -160,7 +165,9 @@ def scrape_points_balance_debug(driver, *, include_api=True, api_timeout=12):
     api_res = _fetch_api_userinfo_balance(driver, api_timeout) if include_api else None
     if api_res is not None:
         try:
-            api_res["url"] = driver.current_url
+            api_res["url"] = (
+                urlsplit(driver.current_url)._replace(query="", fragment="").geturl()
+            )
             api_res["title"] = driver.title
             api_res["candidates"] = [f"api:getuserinfo => [{api_res['value']}]"]
         except Exception:
