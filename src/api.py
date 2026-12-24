@@ -39,6 +39,7 @@ from .config import (
     stats_path,
 )
 from .utils import (
+    append_log,
     download_release_asset,
     extract_release_package,
     github_latest_release,
@@ -59,6 +60,7 @@ from .accounts import (
     GlobalSettingsManager,
 )
 from .emulator import DriverManager, HumanBehavior, edge_policy
+from .emulator.driver import PAGE_TIMEOUT
 from .search import HistoryManager, SearchEngine, llm, resolve_search_locale
 from .dailytasks import DailySet
 from .stats import (
@@ -85,10 +87,12 @@ _SESSION_COUNTERS = (
     "edge_minutes",
 )
 
-# Keep the displayed Rewards balance reasonably fresh without repeatedly
-# opening WebDriver against the same Edge profile. Launch, account changes,
-# and run completion still refresh immediately; this is only the idle poll.
-POINTS_REFRESH_INTERVAL = 300.0
+# The balance is read once when the user opens the window and again at the end
+# of every run.
+OPEN_REFRESH_DELAY = 3.0
+OPEN_REFRESH_MAX_AGE = 600.0
+# A run started during that read waits for it instead of being refused.
+BALANCE_READ_WAIT = 30.0
 
 # Naming prefix for the OS-level scheduled task / systemd unit. Each
 # account gets its own task: AutoRewarder.<account_id> on Windows,
@@ -501,70 +505,55 @@ class AutoRewarderAPI:
 
         threading.Thread(target=_close, daemon=True).start()
 
-    def set_window(self, window):
+    def set_window(self, window, at_sign_in=False):
         """
         Attach the webview window and start background tasks.
 
         Args:
             window: The webview window to attach.
+            at_sign_in (bool): opened by Windows sign-in, which must not start
+                any browser work.
         """
         self._webview_window = window
         self.start_update_check()
-        self.start_points_refresh()
+        if not at_sign_in:
+            self.start_points_refresh()
 
     def start_points_refresh(self):
-        """Keep points refresh explicit instead of launching idle Edge copies."""
+        """
+        Refresh the balance once when the window opens.
+
+        One short hidden read, never a loop: repeated idle reads kept opening
+        Edge and slowed the computer down.
+        """
         if self._points_refresh_thread_started:
             return
         self._points_refresh_thread_started = True
+        threading.Thread(target=self._refresh_points_on_open, daemon=True).start()
 
-    def _points_refresh_loop(self):
-        """Keep the real points balance fresh both inside and outside runs."""
-        while not self._points_refresh_stop.wait(POINTS_REFRESH_INTERVAL):
-            try:
-                self._refresh_points_once()
-            except Exception as e:
-                self._safe_log(f"[WARNING] Continuous points refresh failed: {e}")
-
-    def _refresh_points_once(self):
-        """Refresh from the active driver during a run, or a short-lived one otherwise."""
-        account_id = self.account_manager.current_id()
+    def _refresh_points_on_open(self):
+        """Let the window finish loading, then read once unless it is fresh."""
         if (
-            account_id is None
-            or self.account_meta is None
-            or not self.account_meta.is_first_setup_done()
+            self._points_refresh_stop.wait(OPEN_REFRESH_DELAY)
+            or self._balance_is_recent()
         ):
             return
+        try:
+            self.refresh_balance(silent=True)
+        except Exception as e:
+            self._safe_log(f"[WARNING] Points refresh failed: {e}")
 
-        # Never open a second Edge profile during a run.  The active driver is
-        # safe to inspect without navigation; if its current page exposes the
-        # Rewards counter, update the card immediately.
-        if self._run_lock.locked():
-            driver = self._driver
-            if driver is None:
-                return
-            try:
-                balance = scrape_points_balance(driver)
-            except Exception:
-                balance = None
-            if balance is not None:
-                self._persist_live_balance(account_id, balance)
-            return
-
-        # Outside a run, use the existing guarded refresh path. It skips while
-        # startup warmup or another balance read owns the profile.
-        self.refresh_balance(silent=True)
-
-    def _persist_live_balance(self, account_id, balance):
-        """Persist a live balance and notify both dashboard views."""
-        if self.account_manager.current_id() != account_id or self.stats is None:
-            return
-        with self._stats_lock:
-            before = self.stats.get_stats().get("balance", {}).get("current")
-            self.stats.update_balance(balance)
-        self._notify_stats_refresh()
-        if before != int(balance):
-            self._safe_log(f"Points balance updated: {int(balance):,}")
+    def _balance_is_recent(self):
+        """True when the stored balance was read a few minutes ago."""
+        stats = self.stats
+        if stats is None:
+            return False
+        try:
+            read_at = datetime.fromisoformat(stats.get_stats()["balance"]["updated_at"])
+            age = (datetime.now() - read_at).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            return False
+        return 0 <= age < OPEN_REFRESH_MAX_AGE
 
     def _safe_log(self, message):
         """
@@ -573,10 +562,7 @@ class AutoRewarderAPI:
         Args:
             message (str): The message to log.
         """
-        if self._webview_window:
-            self.log(message)
-        else:
-            print(message)
+        self.log(message)
 
     def _reuse_window(self, window, url):
         """
@@ -2949,9 +2935,20 @@ class AutoRewarderAPI:
         total_points = balance
         ended_at = last.get("ended_at")
         today = datetime.now().date().isoformat()
-        for day in data["daily"].values():
-            # Legacy charts may contain inferred balances from phone reports.
-            if day.get("balance_source") != "pc":
+        # Did the latest run end without reading the balance again?
+        unread_run = last.get("points_delta") is None and (ended_at or "") >= (
+            data["balance"].get("updated_at") or ""
+        )
+        for date_key, day in data["daily"].items():
+            # Legacy charts may contain inferred balances from phone reports, and
+            # a run without a later reading was not measured: show neither of
+            # them as a confirmed "0 points".
+            unmeasured = not day.get("verified_points") and (
+                unread_run
+                if date_key == today
+                else day.get("runs") and "points_delta" not in day
+            )
+            if day.get("balance_source") != "pc" or unmeasured:
                 day.pop("verified_points", None)
         bucket = data["daily"].get(today) or {}
         today_points = bucket.get("verified_points")
@@ -3487,6 +3484,18 @@ class AutoRewarderAPI:
         return {"ok": True, "url": url}
 
     def _fetch_balance_with_driver(self, driver, attempts=6):
+        """Read the balance quickly, then give the browser its normal limits back."""
+        try:
+            return self._read_balance_pages(driver, attempts)
+        finally:
+            # The short limits used here would cut off the searches that follow.
+            try:
+                driver.set_page_load_timeout(PAGE_TIMEOUT)
+                driver.set_script_timeout(PAGE_TIMEOUT)
+            except Exception:
+                pass
+
+    def _read_balance_pages(self, driver, attempts):
         """Read the loaded site immediately, without repeatedly hitting the balance API."""
         from selenium.common.exceptions import TimeoutException
 
@@ -3645,7 +3654,8 @@ class AutoRewarderAPI:
         driver_manager = self.driver_manager
 
         self.log("Refreshing points balance…")
-        self._set_stats_loading(True)
+        if not silent:
+            self._set_stats_loading(True)
         driver = None
         try:
             driver = driver_manager.setup_driver(headless=True, background=True)
@@ -3665,7 +3675,8 @@ class AutoRewarderAPI:
                     driver_manager.close_running_edge(settle=False)
                 except Exception:
                     pass
-            self._set_stats_loading(False)
+            if not silent:
+                self._set_stats_loading(False)
             self._balance_lock.release()
 
         if balance is None:
@@ -3698,11 +3709,12 @@ class AutoRewarderAPI:
 
     def log(self, message):
         """
-        Log to the GUI when attached; otherwise to stdout.
+        Log to the background log file and to the GUI (stdout without a window).
 
         Args:
             message (str): The message to log.
         """
+        append_log(message)
         if self._webview_window:
             try:
                 safe_message = json.dumps(message)
@@ -3938,7 +3950,7 @@ class AutoRewarderAPI:
             return
 
         balance_lock = getattr(self, "_balance_lock", None)
-        if balance_lock is not None and balance_lock.locked():
+        if balance_lock is not None and not self._wait_for_balance_read(balance_lock):
             self._run_lock.release()
             self.log(
                 "[WARNING] A background read is using this profile. Try again shortly."
@@ -4092,8 +4104,14 @@ class AutoRewarderAPI:
             except Exception:
                 pass
 
-    def _capture_initial_balance(self):
-        """Read the first already-loaded page, without another browser or navigation."""
+    def _capture_initial_balance(self, navigate=False):
+        """
+        Record the balance the day starts from, once per day.
+
+        Search pages do not show the balance. With `navigate`, the already-open
+        browser visits the dashboard first, so points earned by the searches
+        count toward the day.
+        """
         day = datetime.now().date().isoformat()
         if self.stats is None or getattr(self, "_baseline_day", None) == day:
             return
@@ -4102,6 +4120,8 @@ class AutoRewarderAPI:
             if saved["daily"].get(day, {}).get("balance_source") != "pc":
                 info = scrape_points_balance_debug(self._driver, include_api=False)
                 value = info.get("value")
+                if navigate and (type(value) is not int or value < 0):
+                    value = self._fetch_balance_with_driver(self._driver)
                 if type(value) is not int or value < 0:
                     return
                 with self._stats_lock:
@@ -4125,20 +4145,50 @@ class AutoRewarderAPI:
             value = scrape_points_balance(self._driver, self.log)
         except Exception:
             value = None
-        if type(value) is int and value >= 0:
-            if value == 0 and (self._last_scraped_balance or 0) > 50:
-                return
-            changed = (
-                self._last_scraped_balance != value or not self._live_balance_snapshot
+        self._publish_run_balance(value)
+
+    def _wait_for_balance_read(self, balance_lock):
+        """Let a short balance read finish; False if it still holds the profile."""
+        if balance_lock.locked():
+            self.log("Finishing a balance read before starting...")
+        if not balance_lock.acquire(timeout=BALANCE_READ_WAIT):
+            return False
+        balance_lock.release()
+        return True
+
+    def _publish_run_balance(self, value):
+        """Keep a confirmed reading for this run and show it right away."""
+        if type(value) is not int or value < 0:
+            return False
+        if value == 0 and (self._last_scraped_balance or 0) > 50:
+            return False
+        changed = self._last_scraped_balance != value or not self._live_balance_snapshot
+        self._last_scraped_balance = value
+        if changed:
+            self._live_balance_snapshot = (
+                self.stats,
+                value,
+                datetime.now().isoformat(timespec="seconds"),
             )
-            self._last_scraped_balance = value
-            if changed:
-                self._live_balance_snapshot = (
-                    self.stats,
-                    value,
-                    datetime.now().isoformat(timespec="seconds"),
-                )
-                self._notify_stats_refresh()
+            self._notify_stats_refresh()
+        return True
+
+    def _read_final_balance(self):
+        """
+        Read the balance after a phase's last task, on the page that shows it.
+
+        The tasks finish on /earn or on a Bing page, and neither exposes the
+        balance, so reading wherever the browser stopped recorded nothing.
+        """
+        if self._driver is None or self._stop_event.is_set():
+            return
+        try:
+            value = self._fetch_balance_with_driver(self._driver)
+        except Exception as error:
+            self.log(f"[WARNING] Final balance unavailable: {error}")
+            return
+        if self._publish_run_balance(value):
+            self.log(f"Points balance: {value:,}")
 
     def _record_session_stats(self):
         """
@@ -4459,6 +4509,7 @@ class AutoRewarderAPI:
                     self.account_meta.set_live_manual_tasks(live)
             except Exception:
                 pass
+            self._read_final_balance()
 
         finally:
             self._quit_driver()
@@ -4535,8 +4586,14 @@ class AutoRewarderAPI:
             live = tasks.read_live_app_progress(
                 self._driver, stop_event=self._stop_event
             )
+            # A second run on the same day earns nothing here, and used to
+            # overwrite today's completed counters with 0.
             checkin = live.get("checkin")
+            if not self.daily_set.should_perform_checkin():
+                checkin = [1, 1]
             news_frac = live.get("news")
+            if not self.daily_set.should_perform_news():
+                news_frac = [30, 30]
             checkin_done = (
                 isinstance(checkin, (list, tuple))
                 and len(checkin) == 2
@@ -4672,6 +4729,7 @@ class AutoRewarderAPI:
                     self.log("[WARNING] Bing app streak session did not finish.")
                     self._report("Bing app streak", False, "did not finish")
 
+            self._read_final_balance()
             try:
                 self._capture_rewards_profile(self._driver)
             except Exception:
@@ -5001,6 +5059,7 @@ class AutoRewarderAPI:
             self._quit_driver()
             return
         try:
+            self._capture_initial_balance(navigate=True)
             bucket = "mobile" if mobile else "pc"
 
             def _on_search(_n):

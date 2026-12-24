@@ -169,7 +169,8 @@ if __name__ == "__main__":
         background_color="#0b0d12",
         text_select=True,
     )
-    api.set_window(window)  # pass window reference to AutoRewarderAPI for logging
+    # The API logs to this window, and reads the balance when the user opened it.
+    api.set_window(window, at_sign_in=args.from_login)
 
     # Secondary windows (History, Statistics) are independent pywebview windows.
     # pywebview keeps the process alive as long as ANY window is open, so once
