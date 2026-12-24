@@ -414,6 +414,9 @@ try {
   var nodes = document.querySelectorAll(
     'button, [role="button"], [data-react-aria-pressable], .cursor-pointer'
   );
+  // Once the panel is open, the tile must not be returned again: clicking it
+  // a second time closes the panel without claiming anything.
+  var allowTile = arguments[0] !== false;
   var claimBtn = null;
   var tile = null;
   for (var i = 0; i < nodes.length; i++) {
@@ -431,7 +434,7 @@ try {
       claimBtn = el;
     }
   }
-  return claimBtn || tile;
+  return claimBtn || (allowTile ? tile : null);
 } catch (e) { return null; }
 """
 
@@ -503,14 +506,14 @@ class NewDashboardDailySet:
         except Exception:
             return False
 
-    def _safe_get(self, driver, url, timeout=16):
+    def _safe_get(self, driver, url, timeout=16, reload=False):
         """Navigate without hanging the run if Edge never fires load."""
         self._log(f"Opening {url} ...")
         try:
             driver.set_page_load_timeout(timeout)
         except Exception:
             pass
-        if self._already_on(driver, url):
+        if not reload and self._already_on(driver, url):
             self._log("Already on that page — not reloading.")
             return True
         try:
@@ -1271,6 +1274,7 @@ class NewDashboardDailySet:
         try:
             return WebDriverWait(driver, timeout).until(
                 lambda d: d.execute_script(_FIND_CLAIM_CONTROL_JS)
+                or d.execute_script(_FIND_CLAIM_CTA_JS, False)
             )
         except TimeoutException:
             return None
@@ -1332,67 +1336,63 @@ class NewDashboardDailySet:
             self._log(f"[WARNING] Could not open the claim flyout: {e}")
             return
 
-        # Newer dashboards put Claim on the tile itself (no flyout). Try that
-        # first; fall back to the flyout brand control.
+        # The tile opens a panel whose own button claims the points. Some
+        # dashboards claim from the tile itself, so a missing button is only a
+        # failure if the pending amount is still there after a reload.
         time.sleep(random.uniform(0.8, 1.4))
-        btn = None
-        try:
-            btn = driver.execute_script(_FIND_CLAIM_CTA_JS)
-        except Exception:
-            btn = None
-        if btn is None:
-            btn = self._find_claim_control(driver, timeout=8)
-
-        if btn is None:
+        btn = self._find_claim_control(driver, timeout=8)
+        if btn is not None:
             try:
-                diag = driver.execute_script(
-                    "return document.querySelectorAll('[class*=\"bgCtrlBrand\"]').length"
-                    " + '/' + document.querySelectorAll("
-                    '\'[role="dialog"], [class*="bg-flyout"]\').length;'
-                )
-            except Exception:
-                diag = "?"
-            self._log(
-                "[WARNING] Claim button not found after opening the claim tile "
-                f"(brand controls/panels on page: {diag})."
-            )
-            return
-        try:
-            human.click_element(btn, scroll_into_view=True)
-        except Exception as e:
-            if stop_event is not None and stop_event.is_set():
-                return
-            try:
-                driver.execute_script("arguments[0].click();", btn)
-            except Exception:
-                self._log(f"[WARNING] Could not click the claim button: {e}")
-                return
+                human.click_element(btn, scroll_into_view=True)
+            except Exception as e:
+                if stop_event is not None and stop_event.is_set():
+                    return
+                try:
+                    driver.execute_script("arguments[0].click();", btn)
+                except Exception:
+                    self._log(f"[WARNING] Could not click the claim button: {e}")
+                    return
         if wait_or_stop(random.uniform(2.0, 3.5), stop_event):
             return
         self.last_totals["attempted"] = self.last_totals.get("attempted", 0) + 1
-        after = self.read_live_progress(driver, navigate=True)
-        left = after.get("claim")
-        if isinstance(left, int) and left == 0:
+
+        left = self._read_claim_after_reload(driver)
+        if left and not wait_or_stop(3, stop_event):
+            # Rewards can take a few seconds to settle a claim.
+            left = self._read_claim_after_reload(driver)
+        if left == 0:
             self._log("Claim verified: 0 pending.")
-        elif isinstance(left, int):
-            self._log(
-                f"[WARNING] Claim still shows {left} pending after click. Retrying."
-            )
-            try:
-                again = driver.execute_script(_FIND_CLAIM_CTA_JS)
-                if again is not None:
-                    driver.execute_script("arguments[0].click();", again)
-                    wait_or_stop(2.0, stop_event)
-                    after = self.read_live_progress(driver, navigate=True)
-                    left = after.get("claim")
-            except Exception:
-                pass
-            if isinstance(left, int) and left == 0:
-                self._log("Claim verified on retry: 0 pending.")
-            else:
-                self._log(f"[WARNING] Claim not confirmed (still {left}).")
-        else:
+        elif left is None:
             self._log("Clicked claim — pending amount could not be re-read.")
+        elif btn is None:
+            self._log(
+                f"[WARNING] Claim button not found after opening the claim tile "
+                f"(still {left} pending)."
+            )
+        else:
+            self._log(f"[WARNING] Claim not confirmed (still {left}).")
+
+    def _read_claim_after_reload(self, driver):
+        """
+        Pending points on a freshly loaded dashboard: 0 when the counter is gone,
+        None when the page could not be read.
+        """
+        if not self._safe_get(driver, DASHBOARD_URL, reload=True):
+            return None
+        self._wait_ready(driver, timeout=8)
+        time.sleep(0.8)
+        # read_live_progress keeps counters missing from the page, so the old
+        # amount would survive a successful claim that removes the tile.
+        try:
+            page = driver.execute_script(_LIVE_PROGRESS_JS) or {}
+        except Exception:
+            return None
+        left = page.get("claim")
+        if left is None and not page.get("daily"):
+            return None
+        left = int(left or 0)
+        self.live_progress["claim"] = left
+        return left
 
     def _flyout_activities(self, driver):
         """Read leftover +N quizzes/puzzles from the Bing Rewards flyout."""

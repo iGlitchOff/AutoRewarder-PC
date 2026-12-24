@@ -73,9 +73,9 @@ LEGACY_EDGE_PROFILE_PATH = os.path.join(APP_DIR, "EdgeProfile")
 LEGACY_HISTORY_FILE_PATH = os.path.join(APP_DIR, "history.json")
 LEGACY_STATUS_FILE_PATH = os.path.join(APP_DIR, "status.json")
 
-# Rotating background log written by AutoRewarder_CLI.py (headless mode).
+# Rotating log of every run, written by the app window and by scheduled runs.
 LOG_FILE_PATH = os.path.join(APP_DIR, "background_log.txt")
-# Size threshold in bytes; when exceeded, the log file is deleted and recreated.
+# Size threshold in bytes; when exceeded, the log is kept as ".old" and restarted.
 LOG_MAX_SIZE = 6 * 1024 * 1024  # 6 MB
 
 

@@ -38,6 +38,9 @@ _CLOSED_BROWSER_EXC_NAMES = (
     "protocolerror",
 )
 
+# Seconds a page or script may take before Selenium gives up on it.
+PAGE_TIMEOUT = 20
+
 
 def is_browser_closed_error(exc: Exception) -> bool:
     """Return True if *exc* indicates the browser window or WebDriver session was closed."""
@@ -547,8 +550,8 @@ class DriverManager:
                     pass
 
         try:
-            _driver.set_page_load_timeout(20)
-            _driver.set_script_timeout(20)
+            _driver.set_page_load_timeout(PAGE_TIMEOUT)
+            _driver.set_script_timeout(PAGE_TIMEOUT)
         except Exception:
             pass
         return _driver

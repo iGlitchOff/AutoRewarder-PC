@@ -9,13 +9,12 @@ without bringing up the pywebview GUI.
 """
 
 import argparse
-import os
 import sys
 from datetime import date, datetime
 
 from src.api import AutoRewarderAPI
 from src.accounts import AccountMetaManager
-from src.config import LOG_FILE_PATH, LOG_MAX_SIZE
+from src.utils import append_log
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -39,23 +38,8 @@ def console_log(message, account_label=None):
         account_label (str): The label of the account to log.
     """
     account_prefix = f"[{account_label}] " if account_label else ""
-    line = f"[{_iso_now()}] {account_prefix}{message}"
-
-    print(line)
-
-    try:
-        if (
-            os.path.exists(LOG_FILE_PATH)
-            and os.path.getsize(LOG_FILE_PATH) >= LOG_MAX_SIZE
-        ):
-            try:
-                os.remove(LOG_FILE_PATH)
-            except OSError:
-                pass
-        with open(LOG_FILE_PATH, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-    except Exception as e:
-        print(f"[ERROR] Can't write log file: {e}")
+    print(f"[{_iso_now()}] {account_prefix}{message}")
+    append_log(f"{account_prefix}{message}")
 
 
 def make_account_logger(account_label):

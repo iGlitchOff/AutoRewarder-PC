@@ -8,12 +8,32 @@ import random
 import requests
 import os
 import tempfile
+import threading
 import sys
 import zipfile
 import shutil
+from datetime import datetime
 from urllib.parse import unquote, urlsplit
 
-from .config import CURRENT_VERSION, REPO
+from .config import CURRENT_VERSION, LOG_FILE_PATH, LOG_MAX_SIZE, REPO
+
+_LOG_LOCK = threading.Lock()
+
+
+def append_log(message):
+    """Append one timestamped line to the background log, rotating at the limit."""
+    line = f"[{datetime.now().isoformat(timespec='seconds')}] {message}\n"
+    try:
+        with _LOG_LOCK:
+            try:
+                if os.path.getsize(LOG_FILE_PATH) >= LOG_MAX_SIZE:
+                    os.replace(LOG_FILE_PATH, LOG_FILE_PATH + ".old")
+            except OSError:
+                pass  # No log yet, or another process has it open right now.
+            with open(LOG_FILE_PATH, "a", encoding="utf-8") as fh:
+                fh.write(line)
+    except OSError as e:
+        print(f"[ERROR] Can't write log file: {e}")
 
 
 def release_is_newer(latest, current):
