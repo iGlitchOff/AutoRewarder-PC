@@ -2,7 +2,7 @@
 
 AutoRewarder PC es la aplicación de Windows que centraliza las búsquedas y tareas de Microsoft Rewards desde una interfaz gráfica. También puede coordinarse con la aplicación móvil para enviar comandos, consultar el estado del teléfono y ejecutar las búsquedas móviles disponibles.
 
-> Versión documentada: **4.4.10**<br>
+> Versión documentada: **4.4.11**<br>
 > Repositorio de esta distribución: [iGlitchOff/AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC)
 
 ## Qué hace
@@ -249,7 +249,7 @@ Para compilar y empaquetar las dos ediciones de Windows, instala PyInstaller en 
 python -m PyInstaller --noconfirm --clean AutoRewarder_Updater.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder_Portable.spec
-python scripts/package_windows.py 4.4.10
+python scripts/package_windows.py 4.4.11
 ```
 
 Crear el instalador requiere Inno Setup 6:

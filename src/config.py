@@ -14,7 +14,7 @@ import sys
 # updates while retaining the custom mobile and desktop features.
 GITHUB_VERSION = "4.4"
 # Fork releases increment only the patch number on this upstream base.
-CURRENT_VERSION = f"{GITHUB_VERSION}.10"
+CURRENT_VERSION = f"{GITHUB_VERSION}.11"
 REPO = "iGlitchOff/AutoRewarder-PC"
 
 PLATFORM_NAME = platform.system()
