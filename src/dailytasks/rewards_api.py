@@ -21,6 +21,42 @@ SKIP_URL_RE = re.compile(
     re.I,
 )
 
+# Rewards writes the level in the page language: "Gold Member", "Asociado Oro".
+_TIERS = {
+    "gold": "Gold",
+    "oro": "Gold",
+    "ouro": "Gold",
+    "黄金": "Gold",
+    "silver": "Silver",
+    "plata": "Silver",
+    "prata": "Silver",
+    "白银": "Silver",
+    "bronze": "Bronze",
+    "bronce": "Bronze",
+    "青铜": "Bronze",
+}
+_TIER = "|".join(_TIERS)
+_MEMBER = r"member|associate|miembro|asociad[oa]|soci[oa]|membro|associad[oa]|会员"
+_BADGE_RE = re.compile(
+    rf"(?:({_TIER})\s*(?:{_MEMBER})|(?:{_MEMBER})\s*({_TIER}))", re.I
+)
+
+
+def membership_from_lines(lines):
+    """
+    Return the level badge ("Gold Member") found among lines of page text.
+
+    Only a line that is nothing but the badge counts, so a promotion such as
+    "Become a Gold member" is ignored. Two different levels on one page is a
+    comparison table, not this account's level: returns None.
+    """
+    found = set()
+    for line in lines or []:
+        match = _BADGE_RE.fullmatch(" ".join(str(line or "").split()))
+        if match:
+            found.add(_TIERS[(match.group(1) or match.group(2)).lower()])
+    return f"{found.pop()} Member" if len(found) == 1 else None
+
 
 def skip_offer(title, url=""):
     """True for promos the bot must not click or show as live quests."""

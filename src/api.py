@@ -63,6 +63,7 @@ from .emulator import DriverManager, HumanBehavior, edge_policy
 from .emulator.driver import PAGE_TIMEOUT
 from .search import HistoryManager, SearchEngine, llm, resolve_search_locale
 from .dailytasks import DailySet
+from .dailytasks.rewards_api import membership_from_lines
 from .stats import (
     StatsManager,
     scrape_points_balance,
@@ -92,7 +93,7 @@ _SESSION_COUNTERS = (
 OPEN_REFRESH_DELAY = 3.0
 OPEN_REFRESH_MAX_AGE = 600.0
 # A run started during that read waits for it instead of being refused.
-BALANCE_READ_WAIT = 30.0
+BALANCE_READ_WAIT = 45.0
 
 # Naming prefix for the OS-level scheduled task / systemd unit. Each
 # account gets its own task: AutoRewarder.<account_id> on Windows,
@@ -154,6 +155,10 @@ class AutoRewarderAPI:
     currently-selected account changes.
     """
 
+    # Runtime override for the "daily_first" setting: None uses the saved value,
+    # True or False applies to this process only.
+    daily_first = None
+
     def __init__(self):
         self._webview_window = None
         self._update_window = None
@@ -191,6 +196,10 @@ class AutoRewarderAPI:
         # daily_set poll this between iterations and bail out cleanly.
         self._stop_event = threading.Event()
         self._run_seq = 0
+        # LLM query pool: one larger request feeds several small batches, so
+        # advanced scheduling does not ask for one query at a time.
+        self._query_pool = []
+        self._query_pool_key = None
         self._from_login = False
         # A login-triggered run closes the GUI only when it finishes normally.
         # A user pressing Stop must be able to keep editing and run again.
@@ -533,15 +542,19 @@ class AutoRewarderAPI:
 
     def _refresh_points_on_open(self):
         """Let the window finish loading, then read once unless it is fresh."""
-        if (
-            self._points_refresh_stop.wait(OPEN_REFRESH_DELAY)
-            or self._balance_is_recent()
+        if self._points_refresh_stop.wait(OPEN_REFRESH_DELAY) or (
+            self._balance_is_recent() and self._membership_is_known()
         ):
             return
         try:
             self.refresh_balance(silent=True)
         except Exception as e:
             self._safe_log(f"[WARNING] Points refresh failed: {e}")
+
+    def _membership_is_known(self):
+        """True when this account's Rewards level is already saved."""
+        meta = self.account_meta
+        return meta is not None and bool(meta.get_rewards_profile().get("membership"))
 
     def _balance_is_recent(self):
         """True when the stored balance was read a few minutes ago."""
@@ -1246,6 +1259,43 @@ class AutoRewarderAPI:
         self.global_settings.set_close_to_tray(value)
         state = "ON (X → tray)" if value else "OFF (X → quit)"
         self.log(f"Close-to-tray: {state}. Restart to apply.")
+
+    def get_task_options(self):
+        """Return which daily tasks may run, and whether they go first."""
+        return {
+            "enable_daily_tasks": self.global_settings.get_enable_daily_tasks(),
+            "enable_visual_search": self.global_settings.get_enable_visual_search(),
+            "daily_first": self.global_settings.get_daily_first(),
+        }
+
+    def set_task_options(self, enable_daily_tasks, enable_visual_search, daily_first):
+        """
+        Persist the task switches from Settings.
+
+        Args:
+            enable_daily_tasks (bool): Allow the Daily Set, pending claims, More
+                Activities and punchcards.
+            enable_visual_search (bool): Allow the visual search.
+            daily_first (bool): Run those tasks before the searches.
+
+        Returns:
+            bool: True once the switches are saved.
+        """
+        self.global_settings.set_enable_daily_tasks(enable_daily_tasks)
+        self.global_settings.set_enable_visual_search(enable_visual_search)
+        self.global_settings.set_daily_first(daily_first)
+        self.log(
+            f"Daily tasks: {'ON' if enable_daily_tasks else 'OFF'} — "
+            f"Visual Search: {'ON' if enable_visual_search else 'OFF'} — "
+            f"Order: {'before' if daily_first else 'after'} searches"
+        )
+        return True
+
+    def _runs_daily_first(self):
+        """True when the daily tasks go before the searches in this run."""
+        if self.daily_first is not None:
+            return bool(self.daily_first)
+        return self.global_settings.get_daily_first()
 
     def get_force_tasks(self):
         """Return the force flags for the daily tasks and the visual search."""
@@ -3107,6 +3157,28 @@ class AutoRewarderAPI:
                             break
         return out
 
+    def _refresh_membership(self, driver, account_id):
+        """
+        Update the Rewards profile from the dashboard that is already open.
+
+        If the level is still unknown, read its badge from the Bing Rewards
+        panel, which costs one more page load. Never fails a balance refresh.
+        """
+        meta, daily_set = self.account_meta, self.daily_set
+        if meta is None or self.account_manager.current_id() != account_id:
+            return
+        try:
+            self._capture_rewards_profile(driver)
+            if meta.get_rewards_profile().get("membership") or daily_set is None:
+                return
+            badge = daily_set.read_membership(driver)
+            if badge and self.account_meta is meta:
+                profile = meta.get_rewards_profile()
+                profile["membership"] = badge
+                meta.set_rewards_profile(profile)
+        except Exception as error:
+            self._safe_log(f"[WARNING] Membership level unavailable: {error}")
+
     def _capture_rewards_profile(self, driver):
         """Save locale, membership level and access state visible on Rewards."""
         if self.account_meta is None:
@@ -3127,9 +3199,10 @@ class AutoRewarderAPI:
             )
             text = str(raw.get("text") or "")
             match = re.search(r"\b(?:level|nivel)\s*(\d+)\b", text, re.IGNORECASE)
-            member_match = re.search(
-                r"\b(gold|silver|bronze)\s+member\b", text, re.IGNORECASE
-            )
+            # The panel badge names this account's level; the page is a fallback.
+            membership = getattr(
+                self.daily_set, "membership", None
+            ) or membership_from_lines(text.splitlines())
             checkin_match = re.search(
                 r"Check-in\s*:\s*(\d+)\s*/\s*(\d+)",
                 text,
@@ -3151,11 +3224,7 @@ class AutoRewarderAPI:
                     ),
                     "timezone": tz or "America/Bogota",
                     "level": int(match.group(1)) if match else profile.get("level"),
-                    "membership": (
-                        f"{member_match.group(1).title()} Member"
-                        if member_match
-                        else profile.get("membership")
-                    ),
+                    "membership": membership or profile.get("membership"),
                     "checkin": (
                         f"{checkin_match.group(1)}/{checkin_match.group(2)}"
                         if checkin_match
@@ -3374,7 +3443,9 @@ class AutoRewarderAPI:
         ):
             return None
 
-        tasks = list(daily_set.collect_for_you(driver) or [])
+        tasks = daily_set.collect_for_you(driver)
+        if tasks is None:
+            return None
         if (
             self.account_manager.current_id() != account_id
             or self.daily_set is not daily_set
@@ -3662,6 +3733,7 @@ class AutoRewarderAPI:
             balance = self._fetch_balance_with_driver(driver)
             if balance is None and self._last_balance_debug.get("error") == "sign_in":
                 return {"ok": False, "error": "sign_in"}
+            self._refresh_membership(driver, account_id)
         except Exception as e:
             self.log(f"[WARNING] Balance refresh failed: {e}")
             return {"ok": False, "error": "driver"}
@@ -3698,7 +3770,7 @@ class AutoRewarderAPI:
             saved = stats.update_balance(balance)
         if saved["balance"]["current"] != balance:
             return {"ok": False, "error": "not_found"}
-        self._notify_stats_refresh()
+        self._notify_progress()
         if not silent:
             self.log(f"Points balance updated: {balance:,}")
         return {"ok": True, "balance": balance}
@@ -3989,12 +4061,26 @@ class AutoRewarderAPI:
                 self._report("Run", True, "Tasks only")
             else:
                 self.log(f"=== Start run ({CURRENT_VERSION}) ===")
+                searches = [
+                    f"PC searches ({pc_count})",
+                    f"Mobile searches (Bing phone client, {mobile_count})",
+                ]
+                tasks = [
+                    "Daily Set",
+                    "Ready to claim",
+                    "More activities",
+                    "Punchcards",
+                    "Visual Search",
+                ]
+                first = not use_advanced and self._runs_daily_first()
+                steps = (tasks + searches if first else searches + tasks) + [
+                    "Check-in (Bing phone)",
+                    "News (Bing phone)",
+                    "Edge browsing minutes",
+                ]
                 self.log(
-                    f"Flow: 1 PC searches ({pc_count}) → 2 Mobile searches "
-                    f"(Bing phone client, {mobile_count}) → 3 Daily Set → "
-                    "4 Ready to claim → 5 More activities → 6 Punchcards → "
-                    "7 Visual Search → 8 Check-in (Bing phone) → "
-                    "9 News (Bing phone) → 10 Edge browsing minutes"
+                    "Flow: "
+                    + " → ".join(f"{n} {step}" for n, step in enumerate(steps, 1))
                 )
                 self._report(
                     "Run",
@@ -4030,6 +4116,13 @@ class AutoRewarderAPI:
                         search_delay_range=search_delay_range,
                     )
                 else:
+                    # Daily-first banks the fixed points before the long searches.
+                    tasks_first = self.daily_set is not None and (
+                        self._runs_daily_first()
+                    )
+                    if tasks_first and not self._stop_event.is_set():
+                        self._run_daily_only()
+
                     if pc_count > 0 and not self._stop_event.is_set():
                         self._run_phase(
                             mobile=False,
@@ -4049,7 +4142,8 @@ class AutoRewarderAPI:
                     # Always verify dashboard items after searches. Each function
                     # logs skip vs run from the live page (not status.json alone).
                     if not self._stop_event.is_set() and self.daily_set is not None:
-                        self._run_daily_only()
+                        if not tasks_first:
+                            self._run_daily_only()
                         if not self._stop_event.is_set():
                             self._run_bing_app_tasks()
                         if not self._stop_event.is_set():
@@ -4243,6 +4337,8 @@ class AutoRewarderAPI:
         claim = live.get("claim")
         if isinstance(claim, int) and claim > 0:
             self._report("Ready to claim", False, f"{claim} still pending")
+        elif not live:
+            self._report("Ready to claim", "skip", "Rewards page not readable")
         else:
             self._report("Ready to claim", True, "nothing pending")
         earn = int(totals.get("earn") or 0)
@@ -4403,7 +4499,7 @@ class AutoRewarderAPI:
 
         force = self.global_settings.get_force_tasks()
         daily_done = not self.daily_set.should_perform_daily_set()
-        run_daily_set = True
+        run_daily_set = self.global_settings.get_enable_daily_tasks()
 
         self.log(f"=== Tasks — verify each Rewards item ({CURRENT_VERSION}) ===")
         waited = 0.0
@@ -4412,7 +4508,10 @@ class AutoRewarderAPI:
             waited += 0.5
         self.log("Opening Edge (waiting for leftover browsers to close)...")
 
-        if daily_done and not force["force_daily_tasks"]:
+        if not run_daily_set:
+            self.log("Daily tasks disabled in Settings. Skipping.")
+            self._report("Daily tasks", "skip", "disabled in Settings")
+        elif daily_done and not force["force_daily_tasks"]:
             self.log(
                 "Daily Set cards already marked done; still checking "
                 "earn-page, punchcard quests and Edge streak."
@@ -4457,6 +4556,9 @@ class AutoRewarderAPI:
                 if not self._check_driver_alive():
                     self.log("Browser window closed — stopping tasks.")
                     return
+                if self.daily_set.signed_out is True:
+                    self._report("Daily tasks", False, "Microsoft sign-in required")
+                    return
                 # Record cards completed + scrape the balance while we're still
                 # on the rewards dashboard, before any Stop check returns early.
                 totals = self.daily_set.last_totals
@@ -4499,6 +4601,14 @@ class AutoRewarderAPI:
                     self.log("Daily tasks failed. Not marked as done for today.")
                     if self.history is not None:
                         self.history.add_activity("Daily tasks: set", "[ERROR] Failed")
+            else:
+                # Values left over from an earlier run would start the Edge
+                # minutes, which belong to the tasks that are switched off.
+                self.daily_set.live_progress = {}
+                self.daily_set.edge_minutes_remaining = 0
+                self._capture_initial_balance(navigate=True)
+                if self.global_settings.get_enable_visual_search():
+                    self.daily_set.prepare_visual_search(self._driver)
 
             # Run the visual search even if the Daily Set failed or was skipped.
             if not self._stop_event.is_set():
@@ -4510,6 +4620,8 @@ class AutoRewarderAPI:
             except Exception:
                 pass
             self._read_final_balance()
+            if not self._stop_event.is_set():
+                self._capture_rewards_profile(self._driver)
 
         finally:
             self._quit_driver()
@@ -4816,18 +4928,7 @@ class AutoRewarderAPI:
                 locale = resolve_search_locale(
                     self.global_settings.get_settings(), self.log
                 )
-                self.log(
-                    f"Generating {count} queries via LLM " f"({provider}, {locale})…"
-                )
-                queries = llm.generate_queries(
-                    count,
-                    locale,
-                    provider=provider,
-                    model=cfg["llm_model"],
-                    api_key=cfg["llm_api_key"],
-                    base_url=base_url,
-                    logger=self.log,
-                )
+                queries = self._take_llm_queries(count, cfg, provider, base_url, locale)
                 if not queries:
                     self.log(
                         "[WARNING] LLM generation failed — "
@@ -4859,6 +4960,55 @@ class AutoRewarderAPI:
         )
         return queries + extra
 
+    def _take_llm_queries(self, count, cfg, provider, base_url, locale):
+        """
+        Take `count` generated queries, asking the provider only when needed.
+
+        A request brings at least 20 and the rest waits for the next batch.
+        Recent searches and repeats are dropped.
+        """
+        key = (
+            self.account_manager.current_id(),
+            provider,
+            cfg["llm_model"],
+            base_url,
+            locale,
+        )
+        if key != self._query_pool_key:
+            self._query_pool, self._query_pool_key = [], key
+        if len(self._query_pool) < count:
+            recent = []
+            if self.history is not None:
+                try:
+                    recent = [
+                        str(row.get("query") or "")
+                        for row in self.history.get_history()[-50:]
+                    ]
+                except (OSError, ValueError) as error:
+                    self.log(f"[WARNING] Could not read history: {error}")
+                recent = [query for query in recent if query]
+            wanted = max(count, 20)
+            self.log(f"Generating {wanted} queries via LLM ({provider}, {locale})…")
+            fresh = llm.generate_queries(
+                wanted,
+                locale,
+                provider=provider,
+                model=cfg["llm_model"],
+                api_key=cfg["llm_api_key"],
+                base_url=base_url,
+                logger=self.log,
+                avoid=recent[-15:],
+            )
+            seen = {query.casefold() for query in self._query_pool + recent}
+            for query in fresh:
+                query = query.strip()
+                if query and query.casefold() not in seen:
+                    seen.add(query.casefold())
+                    self._query_pool.append(query)
+        taken = self._query_pool[:count]
+        self._query_pool = self._query_pool[count:]
+        return taken
+
     def _run_visual_search_if_needed(self):
         """
         Controls the visual search process.
@@ -4875,6 +5025,11 @@ class AutoRewarderAPI:
             bool: True if visual search was performed, False otherwise.
         """
         if self.daily_set is None or self.search_engine is None:
+            return False
+
+        if not self.global_settings.get_enable_visual_search():
+            self.log("[5/8] Visual Search — disabled in Settings, skipping.")
+            self._report("Visual Search", "skip", "disabled in Settings")
             return False
 
         force = (
@@ -4913,6 +5068,7 @@ class AutoRewarderAPI:
         image_path = self.search_engine.prepare_unique_image(image_id)
 
         if image_path is None:
+            self._report("Visual Search", False, "no image available")
             return False
 
         try:
@@ -4964,12 +5120,16 @@ class AutoRewarderAPI:
                     "[WARNING] Rewards did not count the visual search. "
                     "Not marked as done for today."
                 )
+                self._report("Visual Search", False, "Rewards did not count it")
                 return False
 
             self.daily_set.mark_visual_search_as_completed()
             self._session_counts["visual"] += 1
             self.log("Visual search marked as done for today.")
-            self._report("Visual Search", True, "credited")
+            if credited:
+                self._report("Visual Search", True, "credited")
+            else:
+                self._report("Visual Search", "skip", "done, credit not verifiable")
 
             return True
 
@@ -5012,6 +5172,72 @@ class AutoRewarderAPI:
 
         return done > 0
 
+    def _run_daily_set_in_phase(self, mobile):
+        """
+        Run the Daily Set in the open browser if it is enabled and still due.
+
+        A day already marked as done is skipped unless "Force daily tasks" is on.
+
+        Returns:
+            bool: True if the Daily Set pass ran.
+        """
+        if self.daily_set is None or self._stop_event.is_set():
+            return False
+        if not self.global_settings.get_enable_daily_tasks():
+            self.log("Daily tasks disabled in Settings. Skipping.")
+            return False
+        daily_done = not self.daily_set.should_perform_daily_set()
+        force_daily = (
+            not self._daily_set_attempted
+            and self.global_settings.get_force_tasks()["force_daily_tasks"]
+        )
+        if daily_done and not force_daily:
+            self.log(
+                "Daily Set already completed today. Skipping. "
+                "(Enable 'Force daily tasks' in Settings to run it anyway.)"
+            )
+            return False
+        if daily_done:
+            self.log(
+                "Daily Set already marked as done today, but running "
+                "anyway (Force daily tasks is ON)."
+            )
+        else:
+            self.log("Daily Set not completed today. Starting Daily Set tasks...")
+        human = HumanBehavior(
+            self._driver,
+            show_cursor=True,
+            mobile=mobile,
+            stop_event=self._stop_event,
+        )
+        success = self.daily_set.perform_daily_set(
+            self._driver,
+            human,
+            stop_event=self._stop_event,
+            on_ready=self._capture_initial_balance,
+        )
+        self._daily_set_attempted = True
+        # Record cards + scrape the balance while still on the rewards
+        # dashboard, before the Stop check can short-circuit.
+        totals = self.daily_set.last_totals
+        self._session_counts["cards"] += totals.get("newly", 0)
+        self._session_counts["earn"] += totals.get("earn", 0)
+        self._session_counts["quests"] += totals.get("quests", 0)
+        self._notify_progress()
+        try:
+            live = getattr(self.daily_set, "live_progress", {}) or {}
+            self.daily_set.save_live_snapshot(live)
+        except Exception:
+            pass
+        self._try_scrape_balance()
+        if not self._stop_event.is_set():
+            if success:
+                self.daily_set.mark_as_completed()
+                self.log("Daily Set tasks completed and marked as done for today.")
+            else:
+                self.log("Daily Set failed. Not marked as done for today.")
+        return True
+
     def _run_phase(
         self, mobile, count, do_daily_set, search_delay_range=DEFAULT_SEARCH_DELAY
     ):
@@ -5022,7 +5248,8 @@ class AutoRewarderAPI:
         Args:
             mobile (bool): whether this is the Mobile phase (True) or PC phase (False)
             count (int): how many searches to perform in this phase
-            do_daily_set (bool): whether to run the Daily Set after searches (PC phase only)
+            do_daily_set (bool): whether this phase may run the Daily Set (PC phase
+                only), after the searches unless "daily_first" is set
             search_delay_range (tuple): min/max delay range in seconds for each search
         """
         label = "Mobile" if mobile else "PC"
@@ -5060,109 +5287,55 @@ class AutoRewarderAPI:
             return
         try:
             self._capture_initial_balance(navigate=True)
-            bucket = "mobile" if mobile else "pc"
-
-            def _on_search(_n):
-                self._session_counts[bucket] += 1
-                self._notify_progress()
-
-            done = self.search_engine.perform_searches(
-                self._driver,
-                queries_to_search,
-                mobile=mobile,
-                stop_event=self._stop_event,
-                on_success=_on_search,
-                on_ready=self._capture_initial_balance,
-                search_delay_range=search_delay_range,
-            )
-            self._report(
-                f"Search: {'Mobile' if mobile else 'PC'}",
-                True if int(done or 0) > 0 else False,
-                f"{int(done or 0)}/{count}"
-                + (" · Bing phone client" if mobile else ""),
-            )
-            if not self._check_driver_alive():
-                return
-
             ran_daily_set = False
 
-            # Only the PC phase runs the Daily Set, and a day already marked as
-            # done is skipped unless "Force daily tasks" is on.
-            daily_done = False
-            force_daily = False
-            if do_daily_set and self.daily_set is not None:
-                daily_done = not self.daily_set.should_perform_daily_set()
-                force_daily = (
-                    not self._daily_set_attempted
-                    and self.global_settings.get_force_tasks()["force_daily_tasks"]
-                )
+            def run_searches():
+                """Do this phase's searches; False if the browser is gone."""
+                bucket = "mobile" if mobile else "pc"
 
-            if (
-                do_daily_set
-                and self.daily_set is not None
-                and not self._stop_event.is_set()
-                and (not daily_done or force_daily)
-            ):
-                if daily_done:
-                    self.log(
-                        "Daily Set already marked as done today, but running "
-                        "anyway (Force daily tasks is ON)."
-                    )
-                else:
-                    self.log(
-                        "Daily Set not completed today. Starting Daily Set tasks..."
-                    )
-                human = HumanBehavior(
+                def _on_search(_n):
+                    self._session_counts[bucket] += 1
+                    self._notify_progress()
+
+                done = self.search_engine.perform_searches(
                     self._driver,
-                    show_cursor=True,
+                    queries_to_search,
                     mobile=mobile,
                     stop_event=self._stop_event,
-                )
-                success = self.daily_set.perform_daily_set(
-                    self._driver,
-                    human,
-                    stop_event=self._stop_event,
+                    on_success=_on_search,
                     on_ready=self._capture_initial_balance,
+                    search_delay_range=search_delay_range,
                 )
-                ran_daily_set = True
-                self._daily_set_attempted = True
-                # Record cards + scrape the balance while still on the rewards
-                # dashboard, before the Stop check can short-circuit.
-                totals = self.daily_set.last_totals
-                self._session_counts["cards"] += totals.get("newly", 0)
-                self._session_counts["earn"] += totals.get("earn", 0)
-                self._session_counts["quests"] += totals.get("quests", 0)
-                self._notify_progress()
-                try:
-                    live = getattr(self.daily_set, "live_progress", {}) or {}
-                    self.daily_set.save_live_snapshot(live)
-                except Exception:
-                    pass
-                self._try_scrape_balance()
-                if not self._stop_event.is_set():
-                    if success:
-                        self.daily_set.mark_as_completed()
-                        self.log(
-                            "Daily Set tasks completed and marked as done for today."
-                        )
-                    else:
-                        self.log("Daily Set failed. Not marked as done for today.")
+                self._report(
+                    f"Search: {'Mobile' if mobile else 'PC'}",
+                    True if int(done or 0) > 0 else False,
+                    f"{int(done or 0)}/{count}"
+                    + (" · Bing phone client" if mobile else ""),
+                )
+                return self._check_driver_alive()
 
-            elif daily_done and not self._stop_event.is_set():
-                self.log(
-                    "Daily Set already completed today. Skipping. "
-                    "(Enable 'Force daily tasks' in Settings to run it anyway.)"
-                )
+            # Only the PC phase of a paced schedule runs the Daily Set here.
+            daily_first = do_daily_set and self._runs_daily_first()
+            if daily_first:
+                ran_daily_set = self._run_daily_set_in_phase(mobile)
+                if not self._check_driver_alive():
+                    return
+            if not self._stop_event.is_set() and not run_searches():
+                return
+            if do_daily_set and not daily_first:
+                ran_daily_set = self._run_daily_set_in_phase(mobile)
 
             # Visual search runs only in PC phase,
             # do_daily_set=False in Mobile phase.
             if do_daily_set and not self._stop_event.is_set():
                 self._run_visual_search_if_needed()
 
-            # When the Daily Set didn't run (mobile phase, or already done
-            # today) the rewards counter on the current Bing SERP is still a
-            # usable fallback source for the balance.
-            if not ran_daily_set and not self._stop_event.is_set():
+            # With the tasks first, nothing after these searches opens the
+            # dashboard, so read the balance there. Otherwise the counter on the
+            # current Bing page is a usable fallback when the Daily Set didn't run.
+            if self._runs_daily_first():
+                self._read_final_balance()
+            elif not ran_daily_set and not self._stop_event.is_set():
                 self._try_scrape_balance()
 
         finally:

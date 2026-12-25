@@ -23,6 +23,7 @@ Welcome! This guide will help you get started with AutoRewarder and explain all 
 - [Understanding the Settings](#understanding-the-settings)
 - [Rewards Dashboard](#rewards-dashboard)
 - [Hide Browser](#hide-browser)
+- [Task availability and run order](#task-availability-and-run-order)
 - [Force daily tasks & visual search](#force-daily-tasks--visual-search)
 - [Autostart & Daily Run Time](#autostart--daily-run-time)
 - [AI-generated search terms (LLM)](#ai-generated-search-terms-llm)
@@ -197,9 +198,19 @@ This toggle controls whether you can see Microsoft Edge while searches are happe
 - Less distracting if you're working on something else
 - Slightly faster performance since it doesn't have to render the browser window what will save system resources (RAM/CPU)
 
+### Task availability and run order
+
+Three switches in the Settings window decide which tasks run and when:
+
+- **Daily tasks:** the Daily Set, points ready to claim, more activities, punchcards and Edge minutes. On by default.
+- **Visual search:** runs on its own, even with daily tasks off. On by default.
+- **Daily tasks first:** runs the daily tasks before the searches. Off by default. `AutoRewarder_CLI.py --daily-first` does the same for one run without changing the setting.
+
+`AutoRewarder_CLI.py --visible` shows the browser window during a command-line run.
+
 ### Force daily tasks & visual search
 
-AutoRewarder records, per account and per day, that the Daily Set and the Visual Search have been done, so a second run of the same day skips them. Two toggles in the **Daily tasks** group of the Settings window let you override that record:
+AutoRewarder records, per account and per day, that the Daily Set and the Visual Search have been done, so a second run of the same day skips them. Two toggles in the **Repeat completed tasks** group of the Settings window let you override that record:
 
 - **Force daily tasks:** runs the Daily Set and More Activities even when today is already marked as done. Cards that are genuinely complete are still skipped by the card-level detection, so a forced run on a real already-done day just confirms the state.
 - **Force visual search:** runs the visual search even when today is already marked as done. A different image is picked each time, so nothing is uploaded twice.

@@ -331,18 +331,18 @@ function show_update_notice(result, manual) {
   const original = releases.find(function (item) { return item.kind === 'original' && item.newer; });
   const custom = releases.find(function (item) { return item.kind === 'custom' && item.newer; });
   if (original) {
-    update_log_once('Hay una nueva versión del repositorio original (' + original.tag + '). Notifica al desarrollador; no se instalará automáticamente.');
+    update_log_once(tf('update_original_newer', { tag: original.tag }));
   }
   if (custom && !custom.download_url) {
     _update_panel(t("update_github_failed"), "");
   } else if (custom) {
-    _update_panel('Nueva actualización propia ' + custom.tag + '. ¿Quieres descargarla?', custom.download_url, custom.asset_name);
+    _update_panel(tf('update_custom_available', { tag: custom.tag }), custom.download_url, custom.asset_name);
   } else if (manual && !releases.some(function (item) { return item.kind === 'custom'; })) {
     _update_panel(t('update_github_failed'), '');
   } else if (manual) {
     _update_panel(t('update_no_custom'), '');
     setTimeout(cancel_custom_update, 4000);
-    if (original) update_log('También hay una actualización del repositorio original para notificar al desarrollador.');
+    if (original) update_log(t('update_original_also'));
   }
   return result;
 }
@@ -1040,7 +1040,8 @@ function open_settings_modal() {
     pywebview.api.get_force_tasks(),
     pywebview.api.get_settings(),
     pywebview.api.get_manual_search_delay ? pywebview.api.get_manual_search_delay() : Promise.resolve({ minimum: 4, maximum: 10 }),
-  ]).then(([schedules, startup, openOnLogin, closeToTray, llmConfig, forceTasks, settings, manualSearchDelay]) => {
+    pywebview.api.get_task_options(),
+  ]).then(([schedules, startup, openOnLogin, closeToTray, llmConfig, forceTasks, settings, manualSearchDelay, taskOptions]) => {
     render_schedule_cards(schedules || []);
 
     // Manual search delay fields.
@@ -1100,6 +1101,15 @@ function open_settings_modal() {
     const forceVisualToggle = document.getElementById('forceVisualToggle');
     if (forceDailyToggle) forceDailyToggle.checked = Boolean(force.force_daily_tasks);
     if (forceVisualToggle) forceVisualToggle.checked = Boolean(force.force_visual_search);
+
+    // Task switches — tasks stay on unless the user turned them off.
+    const options = taskOptions || {};
+    const dailyToggle = document.getElementById('enableDailyTasksToggle');
+    const visualToggle = document.getElementById('enableVisualSearchToggle');
+    const orderToggle = document.getElementById('dailyFirstToggle');
+    if (dailyToggle) dailyToggle.checked = options.enable_daily_tasks !== false;
+    if (visualToggle) visualToggle.checked = options.enable_visual_search !== false;
+    if (orderToggle) orderToggle.checked = Boolean(options.daily_first);
 
     // LLM search-term generation.
     const cfg = llmConfig || {};
@@ -1502,6 +1512,11 @@ async function save_settings() {
     await pywebview.api.set_force_tasks(
       Boolean(forceDailyEl && forceDailyEl.checked),
       Boolean(forceVisualEl && forceVisualEl.checked)
+    );
+    await pywebview.api.set_task_options(
+      document.getElementById('enableDailyTasksToggle').checked,
+      document.getElementById('enableVisualSearchToggle').checked,
+      document.getElementById('dailyFirstToggle').checked
     );
 
     const hideEl = document.getElementById('hideBrowserToggle');

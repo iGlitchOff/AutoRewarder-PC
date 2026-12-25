@@ -19,7 +19,7 @@
         </div>
         <div class="brand-text">
           <h1>AutoRewarder</h1>
-          <span class="brand-sub" id="app_version">Microsoft Rewards · 4.4.9</span>
+          <span class="brand-sub" id="app_version">Microsoft Rewards</span>
         </div>
       </div>
 
@@ -361,7 +361,31 @@
         </section>
 
         <section class="settings-group">
-          <div class="settings-group-title" data-i18n="daily_tasks">Daily tasks</div>
+          <div class="settings-group-title" data-i18n="tasks_available">Task availability</div>
+          <label class="settings-row">
+            <div class="settings-row-text">
+              <div class="settings-row-label" data-i18n="enable_daily">Daily tasks</div>
+              <div class="settings-row-hint" data-i18n="enable_daily_hint">Daily Set, points ready to claim, more activities, punchcards and Edge minutes.</div>
+            </div>
+            <span class="toggle-compact">
+              <input type="checkbox" id="enableDailyTasksToggle">
+              <span class="toggle-pill"></span>
+            </span>
+          </label>
+          <label class="settings-row">
+            <div class="settings-row-text">
+              <div class="settings-row-label" data-i18n="enable_visual">Visual search</div>
+              <div class="settings-row-hint" data-i18n="enable_visual_hint">Runs on its own, even with daily tasks off.</div>
+            </div>
+            <span class="toggle-compact">
+              <input type="checkbox" id="enableVisualSearchToggle">
+              <span class="toggle-pill"></span>
+            </span>
+          </label>
+        </section>
+
+        <section class="settings-group">
+          <div class="settings-group-title" data-i18n="tasks_repeat">Repeat completed tasks</div>
           <p class="settings-group-hint" data-i18n="daily_tasks_group_hint">
             A task that already ran today is skipped on the next run. Turn these on to run it again anyway.
           </p>
@@ -382,6 +406,20 @@
             </div>
             <span class="toggle-compact">
               <input type="checkbox" id="forceVisualToggle">
+              <span class="toggle-pill"></span>
+            </span>
+          </label>
+        </section>
+
+        <section class="settings-group">
+          <div class="settings-group-title" data-i18n="run_order">Run order</div>
+          <label class="settings-row">
+            <div class="settings-row-text">
+              <div class="settings-row-label" data-i18n="daily_first">Daily tasks first</div>
+              <div class="settings-row-hint" data-i18n="daily_first_hint">Runs the daily tasks before the searches, so their points are earned first.</div>
+            </div>
+            <span class="toggle-compact">
+              <input type="checkbox" id="dailyFirstToggle">
               <span class="toggle-pill"></span>
             </span>
           </label>
@@ -418,7 +456,7 @@
             </div>
             <div class="form-field" id="llm_base_url_field" hidden style="margin-bottom: 10px;">
               <label for="llmBaseUrl" data-i18n="base_url">Base URL</label>
-              <input type="url" id="llmBaseUrl" placeholder="https://api.example.com/v1 or http://localhost:11434/v1" autocomplete="off" spellcheck="false">
+              <input type="url" id="llmBaseUrl" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">
             </div>
             <div class="form-grid-2">
               <div class="form-field">

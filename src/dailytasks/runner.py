@@ -93,6 +93,9 @@ class DailySet:
         self.live_progress = {}
         self.edge_minutes_remaining = 0
         self.for_you_tasks = []
+        # Level badge read this session, and whether Rewards asked to sign in.
+        self.membership = None
+        self.signed_out = False
         # Aggregated card counts from the most recent perform_daily_set call,
         # so the caller (api) can record `newly` completed cards in the stats
         # layer without changing this method's bool return contract.
@@ -634,6 +637,14 @@ class DailySet:
             variant = self._detect_variant(driver)
             if on_ready is not None:
                 on_ready()
+            from .new_dashboard import NewDashboardDailySet
+
+            self.signed_out = NewDashboardDailySet._needs_sign_in(driver)
+            if self.signed_out:
+                self._log(
+                    "[ERROR] Microsoft sign-in required. Daily tasks not started."
+                )
+                return False
             self._log(f"Auto-detected Rewards dashboard: {variant}")
 
         if variant == "new":
@@ -652,7 +663,10 @@ class DailySet:
             self.edge_minutes_remaining = int(
                 getattr(handler, "edge_minutes_remaining", 0) or 0
             )
-            self.for_you_tasks = list(getattr(handler, "for_you_tasks", []) or [])
+            # None means /earn could not be read: the saved list stays.
+            self.for_you_tasks = handler.for_you_tasks
+            self.membership = handler.membership or self.membership
+            self.signed_out = handler.signed_out
             return result
 
         return self._perform_legacy(driver, human, stop_event=stop_event)
@@ -663,6 +677,14 @@ class DailySet:
 
         handler = self._new_handler or NewDashboardDailySet(logger=self.logger)
         return handler.collect_for_you(driver)
+
+    def read_membership(self, driver):
+        """Read the account's level badge from the Bing Rewards panel."""
+        from .new_dashboard import NewDashboardDailySet
+
+        handler = self._new_handler or NewDashboardDailySet(logger=self.logger)
+        self.membership = handler.read_membership(driver) or self.membership
+        return self.membership
 
     def read_visual_search_progress(self, driver):
         """
