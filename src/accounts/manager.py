@@ -48,6 +48,7 @@ class AccountManager:
         """
         self._global = global_settings
         self._logger = logger
+        self._pinned_id = None
         os.makedirs(ACCOUNTS_DIR, exist_ok=True)
 
     def _log(self, msg):
@@ -137,7 +138,16 @@ class AccountManager:
 
     def current_id(self):
         """Return the currently selected account id, or None."""
-        return self._global.get_current_account_id()
+        return self._pinned_id or self._global.get_current_account_id()
+
+    def pin(self, account_id):
+        """
+        Use one account in this process, whatever the window has selected.
+
+        A scheduled run works on its own account. Saving that choice changed
+        the account of an open window, which still showed the previous one.
+        """
+        self._pinned_id = account_id
 
     def get_current(self):
         """Return the currently selected account entry, or None."""

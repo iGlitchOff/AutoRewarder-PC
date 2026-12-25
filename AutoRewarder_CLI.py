@@ -140,9 +140,9 @@ def _run_account(api, acc, pc_override=None, mobile_override=None, force=False):
         account_log(f"Skipping '{label}': both PC and Mobile counts are 0.")
         return False
 
-    if api.account_manager.current_id() != aid:
+    api.account_manager.pin(aid)
+    if api.account_meta is None or api.account_meta.account_id != aid:
         account_log(f"Switching to account '{label}'.")
-        api.account_manager.select(aid)
         api._rebuild_account_context()
 
     api.log = account_log

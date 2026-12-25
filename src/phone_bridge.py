@@ -74,6 +74,10 @@ class PhoneBridge:
         self._pair_code = None
         self._pair_until = 0.0
         self._jobs = {}  # job_id -> dict
+        # When each phone last talked to this process. meta.json has a similar
+        # time, but it is shared: a phone linked to the window's bridge never
+        # sees the jobs of a scheduled run, which waited minutes for it.
+        self._contacts = {}
         self._lock = threading.RLock()
         self.tunnel = None
         self._pair_secret = _pair_secret()
@@ -256,6 +260,7 @@ class PhoneBridge:
             "last_seen_ts": time.time(),
         }
         meta.upsert_phone(phone)
+        self._contacts[phone["id"]] = time.monotonic()
         result = self._device_status(phone)
         info = self.info()
         result.update(
@@ -384,11 +389,11 @@ class PhoneBridge:
     def _online_phones(self):
         if self.api.account_meta is None:
             return []
-        now = time.time()
+        oldest = time.monotonic() - PHONE_ONLINE_SECONDS
         return [
             p
             for p in self.api.account_meta.get_phones()
-            if 0 <= now - float(p.get("last_seen_ts") or 0) < PHONE_ONLINE_SECONDS
+            if self._contacts.get(p["id"], oldest) > oldest
         ]
 
     # -- internals ----------------------------------------------------------
@@ -484,6 +489,7 @@ class PhoneBridge:
                     )
                     if not meta.touch_phone(phone):
                         return None
+                self._contacts[phone["id"]] = time.monotonic()
                 return phone
         return None
 
