@@ -43,7 +43,7 @@ Welcome! This guide will help you get started with AutoRewarder and explain all 
 ## Installation
 
 ### Step 1: Download
- 1. Go to the [Releases page](https://github.com/iGlitchOn/AutoRewarder-PC/releases) on GitHub
+ 1. Go to the [Releases page](https://github.com/iGlitchOff/AutoRewarder-PC/releases) on GitHub
 2. Find the latest release (v3.4 or newer)
 3. Download `AutoRewarder.Windows.X.Y.Z.zip`. If that release also includes `AutoRewarder-Setup.exe`, you can use the installer instead.
 
@@ -383,6 +383,9 @@ If your issue isn't listed, please open an issue on GitHub.
 - Verify internet connection
 - Check that Edge is not blocked by antivirus/firewall
 
+**"Another AutoRewarder is using this account":**
+- A scheduled run is already working on that account, in the background or in another window. Only one run at a time can use an account's Edge profile. A new run waits a moment and then asks you to try again when the other one finishes.
+
 **"No account selected" or "Setup pending":**
 - Add an account and complete First Setup before starting
 
@@ -419,9 +422,9 @@ A: Currently, the pre-built installer and standalone executable are only availab
 
 ---
 
-**Last Updated**: August 2026
+**Last Updated**: December 2026
 
-**Version**: 4.4.0
+**Version**: 4.4.11
 
 Enjoy using AutoRewarder! 🎉
 

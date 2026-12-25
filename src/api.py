@@ -4595,6 +4595,10 @@ class AutoRewarderAPI:
                 return
             if run_daily_set:
                 self._daily_set_attempted = True
+                if self.daily_set.dashboard_variant != "auto":
+                    # Only "auto" opens the dashboard before touching a card,
+                    # which is when `on_ready` reads the starting balance.
+                    self._capture_initial_balance(navigate=True)
                 human = HumanBehavior(
                     self._driver,
                     show_cursor=True,
