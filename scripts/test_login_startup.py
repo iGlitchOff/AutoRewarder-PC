@@ -7,7 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from src.api import AutoRewarderAPI
 
@@ -138,3 +138,196 @@ class LoginStartupTests(unittest.TestCase):
         self.assertEqual(api._session_counts["checkins"], 1)
         self.assertEqual(api._session_counts["news"], 1)
         api.account_meta.set_schedule.assert_not_called()
+
+
+class LoginWindowTests(unittest.TestCase):
+    """The window Windows opens at sign-in: work first, then close by itself."""
+
+    def setUp(self):
+        api = self.api = AutoRewarderAPI.__new__(AutoRewarderAPI)
+        api._from_login = False
+        api._manual_stop_requested = False
+        api._login_thread_started = False
+        api._update_notice = None
+        api._driver = None
+        api._run_seq = 0
+        api._run_lock = threading.Lock()
+        api._stop_event = threading.Event()
+        api.is_driver_loading = False
+        api.driver_manager = None
+        api.account_manager = Mock()
+        api.account_manager.get_current.return_value = {"first_setup_done": True}
+        api.log = Mock()
+        api.main = Mock()
+        api._remaining_work = Mock(
+            return_value={
+                "pending": True,
+                "pc": 3,
+                "mobile": 2,
+                "reasons": ["PC 3", "Mobile 2", "daily tasks"],
+            }
+        )
+        self.closed = threading.Event()
+        api._webview_window = Mock()
+        api._webview_window.destroy.side_effect = self.closed.set
+        self.connect = self.replace("socket.create_connection")
+        self.replace("LOGIN_CLOSE_DELAY", 0)
+        self.replace("LOGIN_NETWORK_RETRY", 0.01)
+
+    def replace(self, name, *value):
+        patcher = patch("src.api." + name, *value)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def sign_in(self):
+        """Do what the page does once it has loaded, and wait for the outcome."""
+        self.api.enable_login_autorun()
+        self.assertTrue(self.api.gui_ready())
+        self.assertFalse(self.api.gui_ready())
+        for worker in threading.enumerate():
+            if worker.name == "sign-in-run":
+                worker.join(5)
+                self.assertFalse(worker.is_alive())
+
+    def closes(self):
+        return self.closed.wait(0.5)
+
+    def logged(self):
+        return " ".join(str(call.args[0]) for call in self.api.log.call_args_list)
+
+    def test_only_the_sign_in_launch_starts_work_by_itself(self):
+        entry = Path(__file__).resolve().parents[1] / "AutoRewarder.py"
+        for arguments, expected in ((["--from-login"], 1), ([], 0)):
+            with (
+                self.subTest(arguments=arguments),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                api = Mock()
+                api.get_close_to_tray.return_value = False
+                with (
+                    patch.dict(os.environ, {"LOCALAPPDATA": tmp}),
+                    patch.dict(sys.modules, {"webview": MagicMock(windows=[])}),
+                    patch.object(sys, "argv", [str(entry), *arguments]),
+                    patch.object(sys, "excepthook"),
+                    patch.object(threading, "excepthook"),
+                    patch("src.gui_assets.repair_bundled_gui", return_value=0),
+                    patch("src.api.AutoRewarderAPI", return_value=api),
+                ):
+                    runpy.run_path(str(entry), run_name="__main__")
+                self.assertEqual(api.enable_login_autorun.call_count, expected)
+
+    def test_runs_everything_pending_and_then_closes_the_window(self):
+        order = Mock()
+        self.api.main.side_effect = order.run
+        self.api._webview_window.destroy.side_effect = lambda: (
+            order.close(),
+            self.closed.set(),
+        )
+        self.sign_in()
+        self.assertTrue(self.closes())
+        self.assertEqual([c[0] for c in order.mock_calls], ["run", "close"])
+        self.api.main.assert_called_once_with(
+            3, 2, daily_only=False, run_context="login"
+        )
+
+    def test_closes_without_working_when_today_is_complete(self):
+        self.api._remaining_work.return_value = {"pending": False}
+        self.sign_in()
+        self.assertTrue(self.closes())
+        self.api.main.assert_not_called()
+
+    def test_stop_during_the_run_leaves_the_window_open(self):
+        self.api.main.side_effect = lambda *_a, **_k: self.api.stop(True)
+        self.sign_in()
+        self.assertFalse(self.closes())
+        self.assertFalse(self.api._from_login)
+
+    def test_a_failed_run_stays_open_with_its_error(self):
+        self.api.main.side_effect = RuntimeError("Edge did not start")
+        self.sign_in()
+        self.assertFalse(self.closes())
+        self.assertIn("Edge did not start", self.logged())
+
+    def test_waits_for_the_connection_before_searching(self):
+        self.connect.side_effect = [OSError("offline"), OSError("offline"), Mock()]
+        self.sign_in()
+        self.assertEqual(self.connect.call_count, 3)
+        self.api.main.assert_called_once()
+        self.assertTrue(self.closes())
+
+    def test_a_hidden_connection_does_not_block_the_run_forever(self):
+        self.connect.side_effect = OSError("only a proxy can go out")
+        self.replace("LOGIN_NETWORK_WAIT", 0.05)
+        self.sign_in()
+        self.api.main.assert_called_once()
+
+    def test_stop_while_waiting_for_the_connection_starts_nothing(self):
+        def offline(*_args, **_kwargs):
+            self.api.stop(True)
+            raise OSError("offline")
+
+        self.connect.side_effect = offline
+        self.sign_in()
+        self.api.main.assert_not_called()
+        self.assertFalse(self.closes())
+
+    def test_a_run_started_by_the_user_is_not_closed(self):
+        self.api._run_lock.acquire()
+        self.sign_in()
+        self.assertFalse(self.closes())
+
+    def test_a_waiting_update_is_installed_after_the_run_without_reopening(self):
+        release = {"kind": "custom", "tag": "v9.9.9"}
+        self.api._update_notice = release
+        self.api._update_launched = False
+        self.api._update_launch_lock = threading.Lock()
+        order = []
+        self.api.main.side_effect = lambda *_a, **_k: order.append("run")
+        self.replace("automatic_asset").return_value = ("v9.9.9", "url", "n", "d")
+        self.replace("installed_helper_matches").return_value = True
+        self.replace("download_release_asset").return_value = "/x/y/package.zip"
+        self.api._launch_windows_updater = Mock(
+            side_effect=lambda *_a, **_k: order.append("update") or {"ok": True}
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            self.replace("APP_DIR", folder)
+            with patch("src.api.sys.executable", str(Path(folder) / "app.exe")):
+                self.api.enable_login_autorun()
+                self.assertFalse(self.api._try_automatic_update(release))
+                self.assertEqual(order, [])
+                self.sign_in()
+        self.assertEqual(order, ["run", "update"])
+        options = self.api._launch_windows_updater.call_args.kwargs
+        self.assertEqual(options, {"automatic": True, "restart": False})
+
+
+class UpdaterRestartTests(unittest.TestCase):
+    def restart(self, *extra):
+        import AutoRewarder_Updater as updater
+
+        base = ["updater", "--url", "u", "--asset", "a", "--parent-pid", "0"]
+        captured = {}
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(
+                sys,
+                "argv",
+                [*base, "--target", folder + "/app.exe", "--automatic", *extra],
+            ),
+            patch.object(updater, "APP_DIR", folder),
+            patch.object(updater.logging, "basicConfig"),
+            patch.object(updater.subprocess, "Popen") as process,
+            patch.object(
+                updater.UpdaterAPI,
+                "_resume_previous",
+                lambda self: captured.update(done=self._restart() is None),
+            ),
+            patch.object(updater.logging, "error"),
+        ):
+            updater.main()
+        self.assertTrue(captured["done"])
+        return process.call_count
+
+    def test_reopens_the_app_unless_it_was_already_closing(self):
+        self.assertEqual(self.restart(), 1)
+        self.assertEqual(self.restart("--no-restart"), 0)

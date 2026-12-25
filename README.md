@@ -198,7 +198,7 @@ No compartas estas carpetas públicamente. Pueden contener sesiones, perfiles de
 
 - **Hide browser**: ejecuta el navegador oculto cuando el flujo lo permite. Para diagnosticar problemas, déjalo desactivado.
 - **Auto start**: permite iniciar ejecuciones programadas con Windows.
-- **Launch on login**: abre la aplicación al iniciar sesión en Windows.
+- **Open AutoRewarder when you sign in**: al iniciar sesión en Windows abre la ventana, hace las búsquedas y tareas pendientes del día con la cuenta seleccionada y se cierra sola al terminar. Si pulsas **Stop** o algo falla, la ventana queda abierta.
 - **PC searches / Mobile searches**: cantidades por ejecución.
 - **Language**: automático o idioma elegido para la interfaz.
 - **Account**: cuenta actualmente activa.

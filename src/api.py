@@ -10,6 +10,7 @@ import random
 import ctypes
 import platform
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -93,6 +94,13 @@ OPEN_REFRESH_DELAY = 3.0
 OPEN_REFRESH_MAX_AGE = 600.0
 # A run started during that read waits for it instead of being refused.
 BALANCE_READ_WAIT = 30.0
+
+# Windows often opens the app before Wi-Fi is up, and a search sent while
+# offline is lost. The run waits this long for a connection before trying anyway.
+LOGIN_NETWORK_WAIT = 180.0
+LOGIN_NETWORK_RETRY = 2.0
+# Leaves the last log line readable before the window closes itself.
+LOGIN_CLOSE_DELAY = 1.2
 
 # Naming prefix for the OS-level scheduled task / systemd unit. Each
 # account gets its own task: AutoRewarder.<account_id> on Windows,
@@ -191,9 +199,10 @@ class AutoRewarderAPI:
         # daily_set poll this between iterations and bail out cleanly.
         self._stop_event = threading.Event()
         self._run_seq = 0
+        # True while this window belongs to a sign-in run and will close itself.
+        # It stays open if the run fails or the user presses Stop, so they can
+        # read the error or keep editing and run again.
         self._from_login = False
-        # A login-triggered run closes the GUI only when it finishes normally.
-        # A user pressing Stop must be able to keep editing and run again.
         self._manual_stop_requested = False
         self._login_thread_started = False
 
@@ -307,7 +316,7 @@ class AutoRewarderAPI:
     # ------------------------------------------------------------------
 
     def enable_login_autorun(self):
-        """Mark this process as launched by Windows sign-in."""
+        """This window was opened by Windows sign-in: run, then close itself."""
         self._from_login = True
         self._manual_stop_requested = False
 
@@ -316,7 +325,9 @@ class AutoRewarderAPI:
         if not self._from_login or self._login_thread_started:
             return False
         self._login_thread_started = True
-        threading.Thread(target=self._login_autorun, daemon=True).start()
+        threading.Thread(
+            target=self._login_autorun, daemon=True, name="sign-in-run"
+        ).start()
         return True
 
     def start_block_reason(self):
@@ -454,8 +465,37 @@ class AutoRewarderAPI:
             "reasons": reasons,
         }
 
+    def _wait_for_internet(self):
+        """
+        Give the connection time to come up after Windows starts.
+
+        Returns:
+            bool: False if the run was stopped meanwhile. True otherwise, even
+                past the limit, because a proxy can hide a working connection.
+        """
+        deadline = time.monotonic() + LOGIN_NETWORK_WAIT
+        announced = False
+        while True:
+            try:
+                socket.create_connection(("www.bing.com", 443), timeout=3).close()
+                return not self._stop_event.is_set()
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                self.log("[WARNING] No internet connection detected. Trying anyway.")
+                return True
+            if not announced:
+                announced = True
+                self.log("Sign-in run: waiting for the internet connection...")
+            if self._stop_event.wait(LOGIN_NETWORK_RETRY):
+                return False
+
     def _login_autorun(self):
-        """Windows sign-in: run leftover work, or quit if today is already done."""
+        """
+        Windows sign-in: run today's leftover work, then close the window.
+
+        It stays open only when the user took over or the run failed.
+        """
         try:
             waited = 0.0
             while self.is_driver_loading and waited < 90:
@@ -481,14 +521,43 @@ class AutoRewarderAPI:
                     self._webview_window.evaluate_js("set_running_ui(true)")
             except Exception:
                 pass
-            daily_only = work["pc"] == 0 and work["mobile"] == 0
-            self.main(
-                work["pc"], work["mobile"], daily_only=daily_only, run_context="login"
-            )
+            if self._wait_for_internet():
+                daily_only = work["pc"] == 0 and work["mobile"] == 0
+                self.main(
+                    work["pc"],
+                    work["mobile"],
+                    daily_only=daily_only,
+                    run_context="login",
+                )
         except Exception as e:
             self.log(f"[ERROR] Sign-in run failed: {e}")
-        if not self._manual_stop_requested:
-            self._quit_after_login()
+            self._from_login = False
+            return
+        if not self._manual_stop_requested and self._update_after_login():
+            return
+        if self._manual_stop_requested or self._run_lock.locked():
+            self._from_login = False
+            return
+        self.log("Sign-in run: finished. Closing.")
+        self._quit_after_login()
+
+    def _update_after_login(self):
+        """
+        Install an update that waited for the sign-in run.
+
+        Without this, a PC that only opens AutoRewarder at sign-in would never
+        update. The app was about to close, so the updater does not reopen it.
+
+        Returns:
+            bool: True when the updater took over and is closing this window.
+        """
+        if not self._update_notice:
+            return False
+        try:
+            return self._try_automatic_update(self._update_notice, closing=True)
+        except Exception as e:
+            self._safe_log(f"[WARNING] Automatic update skipped: {e}")
+            return False
 
     def _quit_after_login(self):
         """Close the GUI after a Windows-login auto-run."""
@@ -497,7 +566,7 @@ class AutoRewarderAPI:
             return
 
         def _close():
-            time.sleep(1.2)
+            time.sleep(LOGIN_CLOSE_DELAY)
             try:
                 window.destroy()
             except Exception:
@@ -511,8 +580,8 @@ class AutoRewarderAPI:
 
         Args:
             window: The webview window to attach.
-            at_sign_in (bool): opened by Windows sign-in, which must not start
-                any browser work.
+            at_sign_in (bool): opened by Windows sign-in. That run reads the
+                balance itself, so a second read would only delay it.
         """
         self._webview_window = window
         self.start_update_check()
@@ -739,9 +808,18 @@ class AutoRewarderAPI:
                 return
             time.sleep(300)
 
-    def _try_automatic_update(self, release):
+    def _try_automatic_update(self, release, closing=False):
+        """
+        Install a newer release without asking; True once the updater took over.
+
+        Args:
+            release (dict): Metadata of the latest published release.
+            closing (bool): The sign-in run is over and the app is about to
+                close, so it must not be reopened. Until then, a sign-in window
+                never updates: that would cut its run short.
+        """
         asset = automatic_asset([release], CURRENT_VERSION, is_portable_install())
-        if not asset or self._from_login:
+        if not asset or (self._from_login and not closing):
             return False
         tag, url, name, digest = asset
         target = Path(sys.executable)
@@ -768,6 +846,8 @@ class AutoRewarderAPI:
 
         package = ""
         handed_off = False
+        if closing:
+            self.log(f"Installing update {tag} before closing...")
         try:
             package = download_release_asset(url, name, sha256=digest)
             if not self._run_lock.acquire(blocking=False):
@@ -785,6 +865,7 @@ class AutoRewarderAPI:
                     name,
                     package,
                     automatic=True,
+                    restart=not closing,
                 )
                 handed_off = bool(result.get("ok"))
                 return handed_off
@@ -902,7 +983,7 @@ class AutoRewarderAPI:
         return self.open_update_window(url, asset_name)
 
     def _launch_windows_updater(
-        self, source, url, asset_name, package="", *, automatic=False
+        self, source, url, asset_name, package="", *, automatic=False, restart=True
     ):
         with self._update_launch_lock:
             if self._update_launched:
@@ -935,6 +1016,8 @@ class AutoRewarderAPI:
                 args.extend(["--package", package])
             if automatic:
                 args.append("--automatic")
+            if not restart:
+                args.append("--no-restart")
 
             target_dir = os.path.dirname(sys.executable)
             try:
@@ -2036,11 +2119,10 @@ class AutoRewarderAPI:
         """
         Build a Task Scheduler 1.2 XML for a daily run.
 
-        Key setting: <StartWhenAvailable>true</StartWhenAvailable>. Without
-        it, Windows silently skips a trigger that fired while the machine
-        was off (unlike systemd's Persistent=true). With it, the task
-        runs as soon as possible after the missed time at the next boot —
-        matching the Linux behavior.
+        <StartWhenAvailable>false</StartWhenAvailable> on purpose: a trigger
+        missed while the machine was off would otherwise start together with
+        the window that Windows opens at sign-in, on the same account. That
+        window already runs whatever is still pending today.
 
         Also: <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
         so laptop users on battery still get their run.
@@ -2110,12 +2192,9 @@ class AutoRewarderAPI:
         """
         Register a daily scheduled task via XML import.
 
-        Why XML instead of `schtasks /SC DAILY /ST HH:MM` flags: the
-        flag form doesn't expose StartWhenAvailable, so a trigger that
-        fires while the machine is off is silently skipped forever.
-        The XML form lets us flip StartWhenAvailable=true so a missed
-        trigger catches up at next boot — same behavior as systemd's
-        Persistent=true on the Linux side.
+        Why XML instead of `schtasks /SC DAILY /ST HH:MM` flags: the flag
+        form doesn't expose the battery, overlap and StartWhenAvailable
+        settings chosen in `_build_windows_task_xml`.
         """
         import tempfile
 

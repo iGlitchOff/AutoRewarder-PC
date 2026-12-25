@@ -116,8 +116,8 @@ class GlobalSettingsManager:
             # decides when its own task fires.
             "autoStartUp": False,
             # When True, Windows sign-in launches AutoRewarder with --from-login:
-            # leftover searches/tasks run automatically, then the app closes if
-            # nothing is left. Separate from autoStartUp (scheduled daily run).
+            # leftover searches/tasks run automatically, then the app closes.
+            # Separate from autoStartUp (scheduled daily run).
             "launch_on_login": False,
             # When True, clicking the window X hides the app to the system
             # tray instead of quitting. Default True preserves the behavior

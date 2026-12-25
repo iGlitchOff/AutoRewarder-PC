@@ -219,12 +219,19 @@ On each run, AutoRewarder asks the provider for a fresh batch of queries in your
 > [!NOTE]
 > Using an LLM provider may incur costs on your provider account, depending on their pricing. Query generation uses very few tokens per run.
 
+### Open AutoRewarder when you sign in
+When this option is on, Windows opens AutoRewarder as you sign in. The window waits for the internet connection, runs whatever is still pending today for the selected account (searches, daily tasks, check-in, news and Edge minutes) and **closes itself when it finishes**.
+
+- If everything is already done, it closes right away.
+- If you press **Stop**, or the run fails, the window stays open so you can read what happened and start again.
+- A pending update is installed after the run, once the window is closing.
+
 ### Autostart & Daily Run Time
 When enabled, AutoRewarder uses your operating system's native task scheduler (Windows Task Scheduler or Linux systemd) to launch headless runs in the background.
 
 - **Independent Schedules:** You can set a specific **Daily run time** (HH:MM) for each account individually in their respective settings cards.
-- **Missed Run Catch-up:** If your computer is turned off or asleep during a scheduled time, the run is not lost. The system will automatically catch up and execute the task a few minutes after your next boot.
-- **Smart Deduplication:** If you manually start a run before a delayed catch-up task fires, AutoRewarder detects this and safely skips the scheduled run to prevent double execution.
+- **Missed runs:** If the computer is off or asleep at the scheduled time, Linux runs the task after the next boot. Windows does not start it later: turn on **Open AutoRewarder when you sign in** so that whatever is pending runs at your next sign-in.
+- **Smart Deduplication:** If you already completed a manual run today, the scheduled run is skipped to prevent double execution. The sign-in run is separate and does not cancel it.
 
 To disable automated background runs, turn off **Enable Background Auto-Run** or disable scheduling for specific accounts.
 
