@@ -2,8 +2,12 @@
 
 import json
 import os
+import tempfile
+import time
+from contextlib import contextmanager
 
 from ..config import APP_DIR, GLOBAL_SETTINGS_PATH
+from ..storage import file_lock
 
 SCHEMA_VERSION = 3
 
@@ -25,8 +29,6 @@ def _read_json(path, default):
     mid-write) is retried and then reported as UNREADABLE, and left untouched:
     quarantining it there used to cost the user every setting they had.
     """
-    import time as _time
-
     if not os.path.exists(path):
         return default
 
@@ -47,7 +49,7 @@ def _read_json(path, default):
                 pass
             return default
         except OSError:
-            _time.sleep(0.15 * (attempt + 1))
+            time.sleep(0.15 * (attempt + 1))
 
     return UNREADABLE
 
@@ -56,8 +58,8 @@ def _write_json(path, data):
     """
     Atomically write JSON via a temp file rename, with a retry loop that
     tolerates transient Windows locks (Defender, indexer, another instance
-    briefly holding the file). A stale `.tmp` from a previous crashed write
-    is removed before the write so its file attributes don't block us.
+    briefly holding the file). Every write uses its own temp file: with a
+    shared one, two saves at once could publish a half-written file.
 
     Args:
         path: target file path to write
@@ -66,31 +68,27 @@ def _write_json(path, data):
     Raises:
         OSError: If the file cannot be written.
     """
-    import time as _time
-
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    temp_path = path + ".tmp"
-
-    if os.path.exists(temp_path):
-        try:
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    handle, temp_path = tempfile.mkstemp(
+        dir=directory, prefix=f".{os.path.basename(path)}-", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            json.dump(data, file, indent=4)
+            file.flush()
+            os.fsync(file.fileno())
+        for attempt in range(4):
+            try:
+                os.replace(temp_path, path)
+                return
+            except OSError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.15 * (attempt + 1))
+    finally:
+        if os.path.exists(temp_path):
             os.remove(temp_path)
-        except OSError:
-            pass
-
-    last_err = None
-    for attempt in range(4):
-        try:
-            with open(temp_path, "w", encoding="utf-8") as file:
-                json.dump(data, file, indent=4)
-            os.replace(temp_path, path)
-            return
-        except PermissionError as e:
-            last_err = e
-            _time.sleep(0.15 * (attempt + 1))
-        except OSError as e:
-            last_err = e
-            _time.sleep(0.1)
-    raise last_err if last_err else OSError(f"Could not write {path}")
 
 
 class GlobalSettingsManager:
@@ -222,17 +220,28 @@ class GlobalSettingsManager:
             )
         return settings
 
+    @contextmanager
+    def editing(self):
+        """
+        Change settings without losing what someone else saves meanwhile.
+
+        The window saves several settings at once, and the phone and scheduled
+        runs save theirs too. Nothing is written if the block raises.
+        """
+        with file_lock(self.path):
+            settings = self.settings_for_update()
+            yield settings
+            self.save_settings(settings)
+
     def set_hide_browser(self, is_hide):
         """Update the hide_browser flag in settings."""
-        settings = self.settings_for_update()
-        settings["hide_browser"] = bool(is_hide)
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["hide_browser"] = bool(is_hide)
 
     def set_close_to_tray(self, value):
         """Update the close_to_tray flag in settings."""
-        settings = self.settings_for_update()
-        settings["close_to_tray"] = bool(value)
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["close_to_tray"] = bool(value)
 
     def get_current_account_id(self):
         """Return the current account id from settings."""
@@ -240,9 +249,8 @@ class GlobalSettingsManager:
 
     def set_current_account_id(self, account_id):
         """Persist the current account id in settings."""
-        settings = self.settings_for_update()
-        settings["current_account_id"] = account_id
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["current_account_id"] = account_id
 
     def get_force_tasks(self):
         """Return the force flags for the daily tasks and the visual search."""
@@ -262,10 +270,9 @@ class GlobalSettingsManager:
             force_visual_search (bool): Run the visual search even when today
                 is already marked as done.
         """
-        settings = self.settings_for_update()
-        settings["force_daily_tasks"] = bool(force_daily_tasks)
-        settings["force_visual_search"] = bool(force_visual_search)
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["force_daily_tasks"] = bool(force_daily_tasks)
+            settings["force_visual_search"] = bool(force_visual_search)
 
     def get_queries_pc(self):
         """Return the saved PC queries count from settings."""
@@ -273,9 +280,8 @@ class GlobalSettingsManager:
 
     def set_queries_pc(self, count):
         """Persist the PC queries count in settings."""
-        settings = self.settings_for_update()
-        settings["queries_pc"] = max(0, min(130, int(count)))
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["queries_pc"] = max(0, min(130, int(count)))
 
     def get_queries_mobile(self):
         """Return the saved mobile queries count from settings."""
@@ -283,9 +289,8 @@ class GlobalSettingsManager:
 
     def set_queries_mobile(self, count):
         """Persist the mobile queries count in settings."""
-        settings = self.settings_for_update()
-        settings["queries_mobile"] = max(0, min(99, int(count)))
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["queries_mobile"] = max(0, min(99, int(count)))
 
     def get_manual_search_delay(self):
         """
@@ -341,10 +346,9 @@ class GlobalSettingsManager:
         ):
             return False
 
-        settings = self.settings_for_update()
-        settings["manual_search_delay_min"] = minimum
-        settings["manual_search_delay_max"] = maximum
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["manual_search_delay_min"] = minimum
+            settings["manual_search_delay_max"] = maximum
 
         return True
 
@@ -382,23 +386,22 @@ class GlobalSettingsManager:
         Returns:
             dict: { "successful_runs": int, "star_prompt_status": str or None }
         """
-        settings = self.settings_for_update()
-        state = self._star_prompt_state_for_settings(settings)
+        with self.editing() as settings:
+            state = self._star_prompt_state_for_settings(settings)
 
-        if state["star_prompt_status"] == "disabled":
-            return state
+            if state["star_prompt_status"] == "disabled":
+                return state
 
-        successful_runs = state["successful_runs"] + 1
+            successful_runs = state["successful_runs"] + 1
 
-        if successful_runs >= 2:
-            successful_runs = 2
-            status = "pending"
-        else:
-            status = state["star_prompt_status"]
+            if successful_runs >= 2:
+                successful_runs = 2
+                status = "pending"
+            else:
+                status = state["star_prompt_status"]
 
-        settings["successful_runs"] = successful_runs
-        settings["star_prompt_status"] = status
-        self.save_settings(settings)
+            settings["successful_runs"] = successful_runs
+            settings["star_prompt_status"] = status
 
         return {
             "successful_runs": successful_runs,
@@ -410,19 +413,17 @@ class GlobalSettingsManager:
         Postpone the GitHub star prompt by resetting the successful runs count
         and clearing the prompt status.
         """
-        settings = self.settings_for_update()
-        settings["successful_runs"] = 0
-        settings["star_prompt_status"] = None
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["successful_runs"] = 0
+            settings["star_prompt_status"] = None
         return True
 
     def disable_star_prompt(self):
         """
         Disable the GitHub star prompt.
         """
-        settings = self.settings_for_update()
-        settings["star_prompt_status"] = "disabled"
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["star_prompt_status"] = "disabled"
         return True
 
     # ------------------------------------------------------------------
@@ -466,20 +467,18 @@ class GlobalSettingsManager:
 
         locale = str(search_locale or "").strip() or "auto"
 
-        settings = self.settings_for_update()
-        settings["use_llm_queries"] = bool(use_llm_queries)
-        settings["llm_provider"] = provider
-        settings["llm_model"] = str(model or "").strip()
-        settings["llm_api_key"] = str(api_key or "").strip()
-        settings["llm_base_url"] = str(base_url or "").strip()
-        settings["search_locale"] = locale
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["use_llm_queries"] = bool(use_llm_queries)
+            settings["llm_provider"] = provider
+            settings["llm_model"] = str(model or "").strip()
+            settings["llm_api_key"] = str(api_key or "").strip()
+            settings["llm_base_url"] = str(base_url or "").strip()
+            settings["search_locale"] = locale
 
     def set_detected_locale(self, locale):
         """Persist the locale reported by the GUI (navigator.language)."""
-        settings = self.settings_for_update()
-        settings["detected_locale"] = str(locale or "").strip()
-        self.save_settings(settings)
+        with self.editing() as settings:
+            settings["detected_locale"] = str(locale or "").strip()
 
     def get_effective_locale(self):
         """Return the locale that query generation will actually use."""

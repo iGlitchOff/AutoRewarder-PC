@@ -724,10 +724,10 @@ class PhoneBridge:
                 if type(value) is not int or not 0 <= value <= maximum:
                     return 400, {"ok": False, "error": "invalid_count"}
                 queries[key] = value
-            settings = self.api.global_settings
-            data = settings.settings_for_update()
-            data.update(queries_pc=queries["pc"], queries_mobile=queries["mobile"])
-            settings.save_settings(data)
+            with self.api.global_settings.editing() as settings:
+                settings.update(
+                    queries_pc=queries["pc"], queries_mobile=queries["mobile"]
+                )
             threading.Thread(
                 target=self._notify_ui, args=("queries", True, ""), daemon=True
             ).start()

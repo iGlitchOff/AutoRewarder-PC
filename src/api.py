@@ -1250,9 +1250,8 @@ class AutoRewarderAPI:
         )
 
     def set_updater_theme(self, theme):
-        settings = self.global_settings.settings_for_update()
-        settings["updater_theme"] = normalize_updater_theme(theme)
-        self.global_settings.save_settings(settings)
+        with self.global_settings.editing() as settings:
+            settings["updater_theme"] = normalize_updater_theme(theme)
         return True
 
     def get_settings(self):
@@ -1286,9 +1285,8 @@ class AutoRewarderAPI:
         lang = str(lang or "auto").strip().lower()
         if lang not in ("auto", *SUPPORTED_UI_LANGUAGES):
             lang = "auto"
-        settings = self.global_settings.settings_for_update()
-        settings["ui_language"] = lang
-        self.global_settings.save_settings(settings)
+        with self.global_settings.editing() as settings:
+            settings["ui_language"] = lang
         resolved = self.ui_locale()
         for win in (
             self._webview_window,
@@ -1774,13 +1772,11 @@ class AutoRewarderAPI:
         valuable was already migrated during a previous upgrade cycle.
         """
         try:
-            settings = self.global_settings.settings_for_update()
+            if "schedule" in self.global_settings.get_settings():
+                with self.global_settings.editing() as settings:
+                    settings.pop("schedule", None)
         except OSError as e:
-            self._safe_log(f"[WARNING] Could not read settings.json: {e}")
-            return
-        if "schedule" in settings:
-            settings.pop("schedule", None)
-            self.global_settings.save_settings(settings)
+            self._safe_log(f"[WARNING] Could not update settings.json: {e}")
 
     def _detect_legacy_autostart(self):
         """
@@ -1916,9 +1912,8 @@ class AutoRewarderAPI:
 
         # Mark current schema applied so we don't re-run unnecessarily.
         try:
-            settings = self.global_settings.settings_for_update()
-            settings["autostart_schema_version"] = self._AUTOSTART_SCHEMA_VERSION
-            self.global_settings.save_settings(settings)
+            with self.global_settings.editing() as settings:
+                settings["autostart_schema_version"] = self._AUTOSTART_SCHEMA_VERSION
         except Exception:
             pass
 
@@ -2438,12 +2433,11 @@ class AutoRewarderAPI:
         # Persist user intent FIRST so _sync_account_autostart reads the
         # new value when it queries is_autostart_enabled().
         try:
-            settings = self.global_settings.settings_for_update()
+            with self.global_settings.editing() as settings:
+                settings["autoStartUp"] = bool(enable)
         except OSError as e:
             self.log(f"[ERROR] Could not save the autostart setting: {e}")
             return False
-        settings["autoStartUp"] = bool(enable)
-        self.global_settings.save_settings(settings)
 
         # Always clean up legacy single-task / fire-on-login entries.
         self._cleanup_legacy_autostart()
@@ -2493,9 +2487,8 @@ class AutoRewarderAPI:
         if ok:
             # Mirror the state into global settings.json for the UI.
             try:
-                settings = self.global_settings.settings_for_update()
-                settings["autoStartUp"] = bool(enabled)
-                self.global_settings.save_settings(settings)
+                with self.global_settings.editing() as settings:
+                    settings["autoStartUp"] = bool(enabled)
             except OSError as e:
                 self._safe_log(f"[WARNING] Could not mirror autostart state: {e}")
         return ok
@@ -2534,9 +2527,8 @@ class AutoRewarderAPI:
         enabled = bool(enabled)
         try:
             self._write_login_run_key(enabled)
-            settings = self.global_settings.settings_for_update()
-            settings["launch_on_login"] = enabled
-            self.global_settings.save_settings(settings)
+            with self.global_settings.editing() as settings:
+                settings["launch_on_login"] = enabled
             self.log("Open on sign-in: " + ("enabled." if enabled else "disabled."))
             return True
         except Exception as e:

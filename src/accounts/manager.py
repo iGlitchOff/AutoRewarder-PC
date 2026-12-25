@@ -348,9 +348,8 @@ class AccountManager:
         try:
             self._global.set_current_account_id(aid)
             if isinstance(legacy_settings, dict):
-                stripped = self._global.settings_for_update()
-                stripped.pop("first_setup_done", None)
-                self._global.save_settings(stripped)
+                with self._global.editing() as settings:
+                    settings.pop("first_setup_done", None)
         except OSError as exc:
             self._log(
                 f"[WARNING] Migrated account, but could not update settings: {exc}"

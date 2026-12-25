@@ -4,6 +4,9 @@ import os
 import json
 from datetime import datetime
 
+from ..accounts.settings import _write_json
+from ..storage import file_lock
+
 
 class HistoryManager:
     """
@@ -70,14 +73,7 @@ class HistoryManager:
             history_list (list): The list of search records to save.
         """
 
-        os.makedirs(os.path.dirname(self.history_file), exist_ok=True)
-
-        temp_file = self.history_file + ".tmp"
-
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(history_list, file, indent=4)
-
-        os.replace(temp_file, self.history_file)
+        _write_json(self.history_file, history_list)
 
     def add_to_history(self, query_text, status):
         """
@@ -99,9 +95,14 @@ class HistoryManager:
             "status": status,
         }
 
-        history_list = self.get_history()
-        history_list.append(new_record)
-        self.save_history(history_list)
+        try:
+            with file_lock(self.history_file):
+                history_list = self.get_history()
+                history_list.append(new_record)
+                self.save_history(history_list)
+        except OSError as e:
+            # The search or task itself is done; losing its entry must not end the run.
+            self._log(f"[WARNING] Could not save the history: {e}")
 
     def add_activity(self, activity, status):
         """Append a non-search activity to the same per-account history."""
