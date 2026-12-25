@@ -1,5 +1,6 @@
 """Check that stopping AutoRewarder never claims a personal Edge session."""
 
+import os
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -44,7 +45,8 @@ class EdgeOwnershipTests(TestCase):
         )
 
     def test_personal_profile_is_not_managed(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory() as folder:
+            tmp = os.path.realpath(folder)  # Windows may hand out a short name.
             with patch("src.emulator.driver.APP_DIR", tmp):
                 personal = DriverManager(Path(tmp) / "EdgeProfile")
                 own = DriverManager(Path(tmp) / "accounts" / "demo" / "EdgeProfile")

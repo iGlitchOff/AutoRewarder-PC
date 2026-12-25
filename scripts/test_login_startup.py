@@ -1,5 +1,6 @@
 """Regression tests for the Windows sign-in and scheduled entry points."""
 
+import ctypes
 import json
 import multiprocessing
 import os
@@ -234,7 +235,12 @@ class LoginWindowTests(unittest.TestCase):
                     patch("src.gui_assets.repair_bundled_gui", return_value=0),
                     patch("src.api.AutoRewarderAPI", return_value=api),
                 ):
-                    runpy.run_path(str(ENTRY), run_name="__main__")
+                    names = runpy.run_path(str(ENTRY), run_name="__main__")
+                    if sys.platform == "win32":
+                        # Closing the app frees its lock; this process goes on.
+                        ctypes.WinDLL("kernel32").CloseHandle(
+                            ctypes.c_void_p(names["_SINGLE_INSTANCE_HANDLE"])
+                        )
                 self.assertEqual(api.enable_login_autorun.call_count, expected)
 
     def test_runs_everything_pending_and_then_closes_the_window(self):
@@ -351,7 +357,11 @@ class RealWindowTests(unittest.TestCase):
             closed = app.exitcode is not None
             app.kill()
             app.join()
-            log = (data / "background_log.txt").read_text(encoding="utf-8")
+            log = "\n".join(
+                path.read_text(encoding="utf-8")
+                for path in (data / "boot.log", data / "background_log.txt")
+                if path.is_file()
+            )
 
         self.assertTrue(closed, f"The window stayed open.\n{log}")
         self.assertEqual(app.exitcode, 0, log)
