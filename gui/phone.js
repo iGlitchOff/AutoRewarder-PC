@@ -1,4 +1,4 @@
-/* AutoRewarder phone companion — LAN or remote HTTPS tunnel (v4.4.10). */
+/* AutoRewarder phone companion — LAN or remote HTTPS tunnel (v4.4.12). */
 function native() {
   try { return window.Android || null; } catch (e) { return null; }
 }
@@ -482,7 +482,7 @@ function applyFound(found) {
     codeEl.value = found.code;
   }
   // An unauthenticated discovery beacon cannot redirect a paired credential.
-  // Changing the PC address requires a manual reconnect or a fresh pairing.
+  // Changing the PC address requires a fresh pairing.
   if (state.token && found.code === "-") return;
   if (found.code && found.code !== "-") {
     setPairStatus(t("phone.pc_found_confirm"));
@@ -1062,7 +1062,7 @@ function applyMarket(market) {
 function showAppVersion() {
   const el = document.getElementById("app_version");
   if (!el) return;
-  let ver = "4.4.10";
+  let ver = "4.4.12";
   try {
     const n = native();
     if (n && n.appVersionName) ver = String(n.appVersionName() || ver);
@@ -1584,7 +1584,7 @@ async function checkPhoneUpdate(manual) {
   }
   const n = native();
   try {
-    const mine = n && n.appVersionName ? String(n.appVersionName() || "4.4.10") : "4.4.10";
+    const mine = n && n.appVersionName ? String(n.appVersionName() || "4.4.12") : "4.4.12";
     const mineCode = n && n.appVersionCode ? Number(n.appVersionCode() || 0) : 0;
     const newerThanMine = function (update) {
       if (!update) return false;

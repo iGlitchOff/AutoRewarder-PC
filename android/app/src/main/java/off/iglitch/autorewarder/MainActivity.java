@@ -278,7 +278,11 @@ public class MainActivity extends Activity {
         if (pendingApk != null && pendingApk.isFile()) {
             File apk = pendingApk;
             pendingApk = null;
-            installApk(apk);
+            if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                onUpdateFailed("install_permission_needed");
+            } else {
+                installApk(apk);
+            }
         }
         if (ui != null) {
             ui.evaluateJavascript("window.onAppResume && onAppResume()", null);
@@ -313,6 +317,7 @@ public class MainActivity extends Activity {
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:" + getPackageName())));
                 } catch (Exception e) {
+                    pendingApk = null;
                     onUpdateFailed("install_permission_needed");
                 }
                 return;
