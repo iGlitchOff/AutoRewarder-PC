@@ -424,7 +424,7 @@ A: Currently, the pre-built installer and standalone executable are only availab
 
 **Last Updated**: December 2026
 
-**Version**: 4.4.11
+**Version**: 4.4.12
 
 Enjoy using AutoRewarder! 🎉
 

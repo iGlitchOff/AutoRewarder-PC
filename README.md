@@ -2,7 +2,7 @@
 
 AutoRewarder PC es la aplicación de Windows que centraliza las búsquedas y tareas de Microsoft Rewards desde una interfaz gráfica. También puede coordinarse con la aplicación móvil para enviar comandos, consultar el estado del teléfono y ejecutar las búsquedas móviles disponibles.
 
-> Versión documentada: **4.4.11**<br>
+> Versión documentada: **4.4.12**<br>
 > Repositorio de esta distribución: [iGlitchOff/AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC)
 
 ## Qué hace
@@ -241,7 +241,7 @@ pip install -r requirements.txt
 python AutoRewarder.py
 ```
 
-Para comprobar el proyecto, ejecuta `python -m unittest discover -s scripts -p "test_*.py"` y `node scripts/test_stats_dashboard.js`.
+Para comprobar el proyecto, ejecuta `python -m unittest discover -s scripts -p "test_*.py"` y los `test_*.js` de `scripts` con `node`.
 
 Para compilar y empaquetar las dos ediciones de Windows, instala PyInstaller en el entorno activo y construye el actualizador primero.
 
@@ -249,8 +249,17 @@ Para compilar y empaquetar las dos ediciones de Windows, instala PyInstaller en 
 python -m PyInstaller --noconfirm --clean AutoRewarder_Updater.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder_Portable.spec
-python scripts/package_windows.py 4.4.11
+python scripts/package_windows.py 4.4.12
 ```
+
+### Publicar una versión
+
+Los dos primeros números son los de la versión original de Safarsin, hoy 4.4. En cada publicación sube solo el último.
+
+1. Cambia el número en `src/config.py` y `AutoRewarder.iss`.
+2. Crea y sube la etiqueta, por ejemplo `v4.4.12`.
+3. GitHub compila en Windows, prueba los ZIP y deja la release como borrador.
+4. Revisa el borrador, escribe las novedades y publícalo. La aplicación se actualiza sola desde ese momento.
 
 Crear el instalador requiere Inno Setup 6:
 
