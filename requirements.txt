@@ -4,3 +4,5 @@ requests==2.33.1
 pystray==0.19.5
 Pillow==10.4.0
 qrcode==8.2
+# Windows has no time zone data of its own.
+tzdata==2026.3; sys_platform == "win32"

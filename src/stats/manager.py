@@ -603,6 +603,10 @@ class StatsManager:
             and type(prior) is int
         ):
             points_delta = balance - prior
+            # The balance fell, for example after redeeming a gift card during
+            # the run: the difference is not what the run earned.
+            if points_delta < 0:
+                points_delta = None
 
         stats["last_session"] = {
             "ended_at": now_iso,

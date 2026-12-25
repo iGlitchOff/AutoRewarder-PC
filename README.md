@@ -2,7 +2,7 @@
 
 AutoRewarder PC es la aplicación de Windows que centraliza las búsquedas y tareas de Microsoft Rewards desde una interfaz gráfica. También puede coordinarse con la aplicación móvil para enviar comandos, consultar el estado del teléfono y ejecutar las búsquedas móviles disponibles.
 
-> Versión documentada: **4.4.11**<br>
+> Versión documentada: **4.5.20**<br>
 > Repositorio de esta distribución: [iGlitchOff/AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC)
 
 ## Qué hace
@@ -55,7 +55,7 @@ Si junto al ejecutable ya existe una carpeta `config`, esa instalación guarda a
 
 ## Recuperación manual del actualizador
 
-La versión 4.4.10 incluye los cambios de 4.6.0 y corrige la numeración para seguir la [base 4.4 de Safarsin](https://github.com/safarsin/AutoRewarder/releases/tag/v4.4). Si usas 4.5.0 a 4.5.19 o 4.6.0, instala el ZIP una vez siguiendo estos pasos. Esas versiones solo detectan números mayores. Para recibir actualizaciones sin permisos de administrador, usa la carpeta de usuario <code>%LOCALAPPDATA%\Programs\AutoRewarder</code> y verifica que el acceso directo apunte a esa copia.
+La versión 4.5.20 sigue la [base 4.5 de Safarsin](https://github.com/safarsin/AutoRewarder/releases/tag/v4.5). Si usas 4.6.0, instala el ZIP una vez siguiendo estos pasos: esa versión solo detecta números mayores. Para recibir actualizaciones sin permisos de administrador, usa la carpeta de usuario <code>%LOCALAPPDATA%\Programs\AutoRewarder</code> y verifica que el acceso directo apunte a esa copia.
 
 1. Cierra AutoRewarder y el helper, incluido su icono en la bandeja.
 2. Guarda una copia de `%LOCALAPPDATA%\AutoRewarder` y, si existe, de la carpeta `config` junto al ejecutable.
@@ -198,7 +198,7 @@ No compartas estas carpetas públicamente. Pueden contener sesiones, perfiles de
 
 - **Hide browser**: ejecuta el navegador oculto cuando el flujo lo permite. Para diagnosticar problemas, déjalo desactivado.
 - **Auto start**: permite iniciar ejecuciones programadas con Windows.
-- **Launch on login**: abre la aplicación al iniciar sesión en Windows.
+- **Open AutoRewarder when you sign in**: al iniciar sesión en Windows abre la ventana, hace las búsquedas y tareas pendientes del día con la cuenta seleccionada y se cierra sola al terminar. Si pulsas **Stop** o algo falla, la ventana queda abierta.
 - **PC searches / Mobile searches**: cantidades por ejecución.
 - **Language**: automático o idioma elegido para la interfaz.
 - **Account**: cuenta actualmente activa.
@@ -241,7 +241,7 @@ pip install -r requirements.txt
 python AutoRewarder.py
 ```
 
-Para comprobar el proyecto, ejecuta `python -m unittest discover -s scripts -p "test_*.py"` y `node scripts/test_stats_dashboard.js`.
+Para comprobar el proyecto, ejecuta `python -m unittest discover -s scripts -p "test_*.py"` y los `test_*.js` de `scripts` con `node`.
 
 Para compilar y empaquetar las dos ediciones de Windows, instala PyInstaller en el entorno activo y construye el actualizador primero.
 
@@ -249,8 +249,16 @@ Para compilar y empaquetar las dos ediciones de Windows, instala PyInstaller en 
 python -m PyInstaller --noconfirm --clean AutoRewarder_Updater.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder_Portable.spec
-python scripts/package_windows.py 4.4.11
+python scripts/package_windows.py 4.5.20
 ```
+
+### Publicar una versión
+
+Los dos primeros números son los de la versión original de Safarsin, hoy 4.5. En cada publicación sube solo el último.
+
+1. Cambia el número en `src/config.py` y `AutoRewarder.iss`, y escribe las novedades en `.github/release-notes.md`.
+2. En GitHub, crea una release con la etiqueta `v` y el número nuevo, márcala como preliminar (**Set as a pre-release**) y publícala.
+3. GitHub compila en Windows, prueba los ZIP, los adjunta y la convierte en la última versión. Si algo falla, sigue como preliminar y nadie la recibe.
 
 Crear el instalador requiere Inno Setup 6:
 

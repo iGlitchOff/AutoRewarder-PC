@@ -7,6 +7,9 @@ that the "Start with Windows/Linux" toggle installs — it delegates to
 `AutoRewarder_CLI.main()`, which drives scheduled runs for every enabled
 account without bringing up a window.
 
+Windows opens it with `--from-login` when "Open AutoRewarder when you sign in"
+is on: the window runs today's pending work and closes itself when it finishes.
+
 Usage:
     # GUI:
     python AutoRewarder.py
@@ -120,11 +123,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--from-login",
         action="store_true",
-        help="Open the GUI at Windows sign-in without starting browser work",
+        help="Opened by Windows sign-in: run today's pending work, then close",
     )
     args, _ = parser.parse_known_args()
 
-    # Only an explicitly scheduled or requested headless run starts the worker.
+    # A scheduled or requested headless run never opens a window.
     if args.headless:
         if args.headless:
             sys.argv.remove("--headless")
@@ -159,6 +162,8 @@ if __name__ == "__main__":
     from src.config import GUI_DIR, ASSETS_DIR
 
     api = AutoRewarderAPI()
+    if args.from_login:
+        api.enable_login_autorun()
     window = webview.create_window(
         title=_WINDOW_TITLE,
         url=os.path.join(GUI_DIR, "index.html"),

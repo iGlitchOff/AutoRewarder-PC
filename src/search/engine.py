@@ -17,32 +17,11 @@ from selenium.webdriver.common.by import By
 
 from ..utils import human_typing, wait_or_stop
 from ..emulator import HumanBehavior
+from ..emulator.driver import is_browser_closed_error
 
-try:
-    from ..emulator.driver import is_browser_closed_error
-except ImportError:
-
-    def is_browser_closed_error(exc: Exception) -> bool:
-        if exc is None:
-            return False
-        msg = str(exc).lower()
-        return any(
-            needle in msg
-            for needle in (
-                "no such window",
-                "target frame detached",
-                "web view not found",
-                "chrome not reachable",
-                "disconnected",
-                "invalid session id",
-                "session deleted",
-                "not connected to devtools",
-                "unable to connect",
-                "connection refused",
-                "maxretryerror",
-                "forcibly closed",
-            )
-        )
+# Pause after a search fails without a connection. Those failures are instant,
+# so a short outage would otherwise use up every query left.
+OFFLINE_RETRY_WAIT = 15.0
 
 
 # Rewards' "visual search streak" mission credits a search only when it starts
@@ -269,6 +248,7 @@ class SearchEngine:
         on_success=None,
         search_delay_range=(4.0, 10.0),
         on_ready=None,
+        fast=False,
     ):
         """
         Perform searches on Bing using Selenium WebDriver with human-like behavior.
@@ -285,6 +265,8 @@ class SearchEngine:
                 count after each credited search so the UI can update live.
             search_delay_range (tuple): A tuple specifying the range of delays (min, max)
                 to use for each search.
+            fast (bool): skip the coffee breaks and shorten the waits on each
+                results page. `search_delay_range` still applies.
 
         Returns:
             int: the number of searches that completed successfully (used by
@@ -296,13 +278,19 @@ class SearchEngine:
         )
 
         delay_min, delay_max = search_delay_range
+        page_wait = (1, 2) if fast else (2, 4)
+        if fast:
+            human.reading_pause = (2, 4)
 
         next_coffee_break = self.get_coffee_break_count()
         searches_since_break = 0
         successful = 0
 
         self._log(f"Loaded {len(queries)} queries. Starting searches...")
-        self._log(f"Next coffee break after {next_coffee_break} searches.")
+        if fast:
+            self._log("Fast searches: no coffee breaks, shorter waits.")
+        else:
+            self._log(f"Next coffee break after {next_coffee_break} searches.")
 
         for i, query in enumerate(queries):
             if stop_event is not None and stop_event.is_set():
@@ -333,7 +321,7 @@ class SearchEngine:
                 searches_since_break += 1
 
                 # Longer break every few searches to mimic human behavior
-                if searches_since_break >= next_coffee_break:
+                if not fast and searches_since_break >= next_coffee_break:
 
                     if next_coffee_break > 9:
                         pause_duration = random.uniform(45, 90)
@@ -377,7 +365,7 @@ class SearchEngine:
                 search_box.send_keys(Keys.RETURN)  # Press Enter to search
 
                 # Wait for result to load
-                if wait_or_stop(random.uniform(2, 4), stop_event):
+                if wait_or_stop(random.uniform(*page_wait), stop_event):
                     self._log("Stop requested — halting search loop.")
                     return successful
 
@@ -445,7 +433,7 @@ class SearchEngine:
                     )
 
                 # Pause after scrolling
-                if wait_or_stop(random.uniform(2, 4), stop_event):
+                if wait_or_stop(random.uniform(*page_wait), stop_event):
                     self._log("Stop requested — halting search loop.")
                     return successful
 
@@ -524,6 +512,8 @@ class SearchEngine:
                 self._add_to_history(
                     f"Search: {query}", f"[ERROR] WebDriver Error: {short_error}"
                 )
+                if "net::err_" in str(e).lower():
+                    wait_or_stop(OFFLINE_RETRY_WAIT, stop_event)
 
             except Exception as e:
                 if stop_event is not None and stop_event.is_set():

@@ -63,17 +63,18 @@ def make_account_logger(account_label):
 # ---------------------------------------------------------------------------
 
 
-def _create_headless_api():
+def _create_headless_api(visible=False):
     """
-    Build an AutoRewarderAPI bound to the console logger and force hide_browser.
+    Build an AutoRewarderAPI bound to the console logger, headless unless
+    `visible`. The choice lasts for this process and never changes Settings.
     """
     api = AutoRewarderAPI()
     api.log = console_log
     api._safe_log = console_log
 
-    api.hide_browser = True
+    api.hide_browser = not visible
     if api.driver_manager is not None:
-        api.driver_manager.hide_browser = True
+        api.driver_manager.hide_browser = not visible
 
     if api.history is not None:
         api.history._logger = console_log
@@ -140,9 +141,9 @@ def _run_account(api, acc, pc_override=None, mobile_override=None, force=False):
         account_log(f"Skipping '{label}': both PC and Mobile counts are 0.")
         return False
 
-    if api.account_manager.current_id() != aid:
+    api.account_manager.pin(aid)
+    if api.account_meta is None or api.account_meta.account_id != aid:
         account_log(f"Switching to account '{label}'.")
-        api.account_manager.select(aid)
         api._rebuild_account_context()
 
     api.log = account_log
@@ -190,6 +191,16 @@ def main():
         action="store_true",
         help="Run even if already triggered today.",
     )
+    parser.add_argument(
+        "--daily-first",
+        action="store_true",
+        help="Run the daily tasks before the search queries.",
+    )
+    parser.add_argument(
+        "--visible",
+        action="store_true",
+        help="Show the browser window (non-headless mode).",
+    )
     args = parser.parse_args()
 
     if args.pc is not None and args.pc < 0:
@@ -197,7 +208,10 @@ def main():
     if args.mobile is not None and args.mobile < 0:
         parser.error("--mobile must be >= 0")
 
-    api = _create_headless_api()
+    api = _create_headless_api(visible=args.visible)
+    if args.daily_first:
+        # Runtime only: a scheduled run must not change the saved preference.
+        api.daily_first = True
 
     try:
         if args.from_login:

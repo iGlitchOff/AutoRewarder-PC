@@ -21,6 +21,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from .accounts.meta import AccountMetaManager
 from .config import APP_DIR, CURRENT_VERSION, GUI_DIR
 
 BRIDGE_PORT = 38471
@@ -29,6 +30,27 @@ PHONE_ONLINE_SECONDS = 90
 HEARTBEAT_SECONDS = 20
 MAX_JOBS = 64
 JOB_TTL = 300
+# Shown by the phone app when a code is refused.
+PAIR_ERRORS = {
+    "bad_code": {
+        "en": "That code does not match the one on the PC.",
+        "es": "Ese código no coincide con el del PC.",
+        "pt": "Esse código não corresponde ao do PC.",
+        "zh": "该代码与电脑上显示的不一致。",
+    },
+    "code_expired": {
+        "en": "The code expired. Press Link a phone on the PC to get a new one.",
+        "es": "El código caducó. Pulsa Vincular un celular en el PC para sacar otro.",
+        "pt": "O código expirou. Clique em Vincular um celular no PC para gerar outro.",
+        "zh": "代码已过期。请在电脑上重新点击关联手机以获取新代码。",
+    },
+    "rate_limit": {
+        "en": "Too many wrong codes. Press Link a phone on the PC to get a new one.",
+        "es": "Demasiados códigos incorrectos. Pulsa Vincular un celular en el PC para sacar otro.",
+        "pt": "Muitos códigos incorretos. Clique em Vincular um celular no PC para gerar outro.",
+        "zh": "错误次数过多。请在电脑上重新点击关联手机以获取新代码。",
+    },
+}
 
 
 def _pair_secret():
@@ -64,6 +86,11 @@ def _lan_ip():
     return ip
 
 
+def _proof(token, text):
+    """HMAC that only the PC and the phone holding this token can compute."""
+    return hmac.new(token.encode("ascii"), text.encode("utf-8"), "sha256").hexdigest()
+
+
 class PhoneBridge:
     def __init__(self, api):
         self.api = api
@@ -74,10 +101,15 @@ class PhoneBridge:
         self._pair_code = None
         self._pair_until = 0.0
         self._jobs = {}  # job_id -> dict
+        # When each phone last talked to this process. meta.json has a similar
+        # time, but it is shared: a phone linked to the window's bridge never
+        # sees the jobs of a scheduled run, which waited minutes for it.
+        self._contacts = {}
         self._lock = threading.RLock()
         self.tunnel = None
         self._pair_secret = _pair_secret()
         self._pair_attempts = 0
+        self._pair_wrong = None
         self._pair_meta = None
 
     # -- lifecycle ----------------------------------------------------------
@@ -190,6 +222,7 @@ class PhoneBridge:
         with self._lock:
             self._pair_meta = self.api.account_meta
             self._pair_attempts = 0
+            self._pair_wrong = None
             self._pair_code = f"{secrets.randbelow(1000000):06d}"
             self._pair_until = time.time() + 600
             return self.info()
@@ -219,6 +252,12 @@ class PhoneBridge:
             self._clear_pairing()
         return self.info()
 
+    def _pair_error(self, status, error):
+        lang = str(self.api.ui_locale()).lower().split("-")[0]
+        texts = PAIR_ERRORS[error]
+        message = texts.get(lang) or texts["en"]
+        return status, {"ok": False, "error": error, "message": message}
+
     def _pair(self, body):
         """Redeem one active code under the same lock as cancellation."""
         meta = self.api.account_meta
@@ -228,7 +267,7 @@ class PhoneBridge:
             or meta is None
             or time.time() >= self._pair_until
         ):
-            return 400, {"ok": False, "error": "bad_code"}
+            return self._pair_error(400, "code_expired")
         code = str(body.get("code") or "").strip()
         sig = str(body.get("sig") or "")
         valid = code.isascii() and hmac.compare_digest(self._pair_code, code)
@@ -239,11 +278,15 @@ class PhoneBridge:
             )
             valid = valid and sig.isascii() and hmac.compare_digest(expected, sig)
         if not valid:
-            self._pair_attempts += 1
+            # The phone sends one code to every address it knows for this PC.
+            # Repeating the same wrong code is still a single guess.
+            if code != self._pair_wrong:
+                self._pair_wrong = code
+                self._pair_attempts += 1
             if self._pair_attempts >= 8:
                 self._clear_pairing()
-                return 429, {"ok": False, "error": "rate_limit"}
-            return 400, {"ok": False, "error": "bad_code"}
+                return self._pair_error(429, "rate_limit")
+            return self._pair_error(400, "bad_code")
         self._clear_pairing()
         now = datetime.now().isoformat(timespec="seconds")
         phone = {
@@ -256,6 +299,7 @@ class PhoneBridge:
             "last_seen_ts": time.time(),
         }
         meta.upsert_phone(phone)
+        self._contacts[phone["id"]] = time.monotonic()
         result = self._device_status(phone)
         info = self.info()
         result.update(
@@ -384,11 +428,11 @@ class PhoneBridge:
     def _online_phones(self):
         if self.api.account_meta is None:
             return []
-        now = time.time()
+        oldest = time.monotonic() - PHONE_ONLINE_SECONDS
         return [
             p
             for p in self.api.account_meta.get_phones()
-            if 0 <= now - float(p.get("last_seen_ts") or 0) < PHONE_ONLINE_SECONDS
+            if self._contacts.get(p["id"], oldest) > oldest
         ]
 
     # -- internals ----------------------------------------------------------
@@ -469,6 +513,47 @@ class PhoneBridge:
             "ui_locale": self.api.ui_locale(),
         }
 
+    def _linked_phones(self):
+        """Every phone linked to this PC, whichever account is open."""
+        for account in self.api.account_manager.list():
+            yield from AccountMetaManager(account["id"]).get_phones()
+
+    def _refuse(self, token):
+        """
+        Answer a token the open account does not know.
+
+        The phone deletes its link on "auth", so that answer is only for unlinked
+        phones, not for one that belongs to another account of this PC.
+        """
+        if token and token.isascii():
+            for phone in self._linked_phones():
+                if hmac.compare_digest(str(phone["token"]), token):
+                    return 409, {"ok": False, "error": "other_account"}
+        return 401, {"ok": False, "error": "auth"}
+
+    def _prove(self, phone_id, nonce, address):
+        """
+        Show a linked phone that this is its PC before it sends its token.
+
+        The proof covers the address the phone reached, so another device cannot
+        pass off this PC's answer as its own.
+        """
+        if not re.fullmatch(r"[0-9a-f]{16}", phone_id) or not re.fullmatch(
+            r"[0-9a-f]{32}", nonce
+        ):
+            return 400, {"ok": False, "error": "invalid_body"}
+        urls = [f"http://{address}"]
+        if self.tunnel is not None and self.tunnel.public_url:
+            urls.append(self.tunnel.public_url.rstrip("/"))
+        for phone in self._linked_phones():
+            token = str(phone["token"])
+            if token.isascii() and hmac.compare_digest(
+                _proof(token, "id")[:16], phone_id
+            ):
+                proofs = [_proof(token, f"{nonce}|{url}") for url in urls]
+                return 200, {"ok": True, "proofs": proofs}
+        return 401, {"ok": False, "error": "auth"}
+
     def _auth_phone(self, token):
         meta = self.api.account_meta
         if not token or not token.isascii() or meta is None:
@@ -484,6 +569,7 @@ class PhoneBridge:
                     )
                     if not meta.touch_phone(phone):
                         return None
+                self._contacts[phone["id"]] = time.monotonic()
                 return phone
         return None
 
@@ -528,6 +614,9 @@ class PhoneBridge:
         bridge = self
 
         class Handler(BaseHTTPRequestHandler):
+            # Seconds without data before a stalled connection is dropped.
+            timeout = 30
+
             timeout = 10
 
             def log_message(self, fmt, *args):
@@ -611,6 +700,16 @@ class PhoneBridge:
                     return self._send_apk(
                         parse_qs(urlparse(self.path).query).get("sha256", [""])[0]
                     )
+                if path == "/verify":
+                    query = parse_qs(urlparse(self.path).query)
+                    host, port = self.connection.getsockname()[:2]
+                    with bridge._lock:
+                        status, payload = bridge._prove(
+                            query.get("id", [""])[0],
+                            query.get("nonce", [""])[0],
+                            f"{host}:{port}",
+                        )
+                    return self._json(status, payload)
                 if path in ("/me", "/jobs", "/overview"):
                     with bridge._lock:
                         status, payload = bridge._read_device(path, self._token())
@@ -640,6 +739,9 @@ class PhoneBridge:
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
                     if length > 65536:
+                        # Closing with unread data resets the connection, and
+                        # the phone would never see the reason.
+                        self.rfile.read(min(length, 1 << 20))
                         return self._json(413, {"ok": False, "error": "too_large"})
                     if length < 0 or self.headers.get("Transfer-Encoding"):
                         raise ValueError
@@ -665,7 +767,7 @@ class PhoneBridge:
     def _read_device(self, path, token):
         phone = self._auth_phone(token)
         if not phone:
-            return 401, {"ok": False, "error": "auth"}
+            return self._refuse(token)
         data = self._device_status(phone)
         if path == "/jobs":
             data["jobs"] = self._claim_job(phone["id"])
@@ -681,7 +783,7 @@ class PhoneBridge:
             return self._pair(body)
         phone = self._auth_phone(token)
         if not phone:
-            return 401, {"ok": False, "error": "auth"}
+            return self._refuse(token)
         match = re.fullmatch(r"/jobs/([a-f0-9]+)/done", path)
         if match or path == "/phone/event":
             ok = body.get("ok") is True
@@ -724,16 +826,17 @@ class PhoneBridge:
                 if type(value) is not int or not 0 <= value <= maximum:
                     return 400, {"ok": False, "error": "invalid_count"}
                 queries[key] = value
-            settings = self.api.global_settings
-            data = settings.settings_for_update()
-            data.update(queries_pc=queries["pc"], queries_mobile=queries["mobile"])
-            settings.save_settings(data)
+            with self.api.global_settings.editing() as settings:
+                settings.update(
+                    queries_pc=queries["pc"], queries_mobile=queries["mobile"]
+                )
             threading.Thread(
                 target=self._notify_ui, args=("queries", True, ""), daemon=True
             ).start()
             return 200, {"ok": True, **queries}
         if path == "/pc/stop":
-            self.api.stop()
+            # A person pressed Stop, so a sign-in window must not close itself.
+            self.api.stop(True)
             return 200, {"ok": True, "stopped": True}
         if path in ("/phone/unlink", "/phone/forget"):
             removed = self.unlink(phone["id"])
@@ -809,17 +912,7 @@ class PhoneBridge:
                 counts = self._queries()
                 self.api.main(counts["pc"], counts["mobile"], False)
             elif mode == "edge":
-                self.api._stop_event.clear()
-                try:
-                    self.api._run_edge_browse_if_needed()
-                finally:
-                    if window is not None:
-                        try:
-                            window.evaluate_js(
-                                "typeof enable_start_button==='function'&&enable_start_button();"
-                            )
-                        except Exception:
-                            pass
+                self.api.run_edge_minutes()
             else:
                 self.api.main(0, 0, True)
         except Exception as e:

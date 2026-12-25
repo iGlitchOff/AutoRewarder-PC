@@ -23,6 +23,7 @@ Welcome! This guide will help you get started with AutoRewarder and explain all 
 - [Understanding the Settings](#understanding-the-settings)
 - [Rewards Dashboard](#rewards-dashboard)
 - [Hide Browser](#hide-browser)
+- [Task availability and run order](#task-availability-and-run-order)
 - [Force daily tasks & visual search](#force-daily-tasks--visual-search)
 - [Autostart & Daily Run Time](#autostart--daily-run-time)
 - [AI-generated search terms (LLM)](#ai-generated-search-terms-llm)
@@ -43,7 +44,7 @@ Welcome! This guide will help you get started with AutoRewarder and explain all 
 ## Installation
 
 ### Step 1: Download
- 1. Go to the [Releases page](https://github.com/iGlitchOn/AutoRewarder-PC/releases) on GitHub
+ 1. Go to the [Releases page](https://github.com/iGlitchOff/AutoRewarder-PC/releases) on GitHub
 2. Find the latest release (v3.4 or newer)
 3. Download `AutoRewarder.Windows.X.Y.Z.zip`. If that release also includes `AutoRewarder-Setup.exe`, you can use the installer instead.
 
@@ -197,9 +198,20 @@ This toggle controls whether you can see Microsoft Edge while searches are happe
 - Less distracting if you're working on something else
 - Slightly faster performance since it doesn't have to render the browser window what will save system resources (RAM/CPU)
 
+### Task availability and run order
+
+These switches in the Settings window decide which tasks run, when, and how fast:
+
+- **Daily tasks:** the Daily Set, points ready to claim, more activities, punchcards and Edge minutes. On by default.
+- **Visual search:** runs on its own, even with daily tasks off. On by default.
+- **Daily tasks first:** runs the daily tasks before the searches. Off by default. `AutoRewarder_CLI.py --daily-first` does the same for one run without changing the setting.
+- **Fast searches:** skips the breaks and shortens the waits on each page, about half the time. Off by default. The pause between searches you set above still applies. Turn it off if Rewards counts fewer searches.
+
+`AutoRewarder_CLI.py --visible` shows the browser window during a command-line run.
+
 ### Force daily tasks & visual search
 
-AutoRewarder records, per account and per day, that the Daily Set and the Visual Search have been done, so a second run of the same day skips them. Two toggles in the **Daily tasks** group of the Settings window let you override that record:
+AutoRewarder records, per account and per day, that the Daily Set and the Visual Search have been done, so a second run of the same day skips them. Two toggles in the **Repeat completed tasks** group of the Settings window let you override that record:
 
 - **Force daily tasks:** runs the Daily Set and More Activities even when today is already marked as done. Cards that are genuinely complete are still skipped by the card-level detection, so a forced run on a real already-done day just confirms the state.
 - **Force visual search:** runs the visual search even when today is already marked as done. A different image is picked each time, so nothing is uploaded twice.
@@ -219,12 +231,19 @@ On each run, AutoRewarder asks the provider for a fresh batch of queries in your
 > [!NOTE]
 > Using an LLM provider may incur costs on your provider account, depending on their pricing. Query generation uses very few tokens per run.
 
+### Open AutoRewarder when you sign in
+When this option is on, Windows opens AutoRewarder as you sign in. The window waits for the internet connection, runs whatever is still pending today for the selected account (searches, daily tasks, check-in, news and Edge minutes) and **closes itself when it finishes**.
+
+- If everything is already done, it closes right away.
+- If you press **Stop**, or the run fails, the window stays open so you can read what happened and start again.
+- A pending update is installed after the run, once the window is closing.
+
 ### Autostart & Daily Run Time
 When enabled, AutoRewarder uses your operating system's native task scheduler (Windows Task Scheduler or Linux systemd) to launch headless runs in the background.
 
 - **Independent Schedules:** You can set a specific **Daily run time** (HH:MM) for each account individually in their respective settings cards.
-- **Missed Run Catch-up:** If your computer is turned off or asleep during a scheduled time, the run is not lost. The system will automatically catch up and execute the task a few minutes after your next boot.
-- **Smart Deduplication:** If you manually start a run before a delayed catch-up task fires, AutoRewarder detects this and safely skips the scheduled run to prevent double execution.
+- **Missed runs:** If the computer is off or asleep at the scheduled time, Linux runs the task after the next boot. Windows does not start it later: turn on **Open AutoRewarder when you sign in** so that whatever is pending runs at your next sign-in.
+- **Smart Deduplication:** If you already completed a manual run today, the scheduled run is skipped to prevent double execution. The sign-in run is separate and does not cancel it.
 
 To disable automated background runs, turn off **Enable Background Auto-Run** or disable scheduling for specific accounts.
 
@@ -376,6 +395,9 @@ If your issue isn't listed, please open an issue on GitHub.
 - Verify internet connection
 - Check that Edge is not blocked by antivirus/firewall
 
+**"Another AutoRewarder is using this account":**
+- A scheduled run is already working on that account, in the background or in another window. Only one run at a time can use an account's Edge profile. A new run waits a moment and then asks you to try again when the other one finishes.
+
 **"No account selected" or "Setup pending":**
 - Add an account and complete First Setup before starting
 
@@ -412,9 +434,9 @@ A: Currently, the pre-built installer and standalone executable are only availab
 
 ---
 
-**Last Updated**: August 2026
+**Last Updated**: December 2026
 
-**Version**: 4.4.0
+**Version**: 4.5.20
 
 Enjoy using AutoRewarder! 🎉
 

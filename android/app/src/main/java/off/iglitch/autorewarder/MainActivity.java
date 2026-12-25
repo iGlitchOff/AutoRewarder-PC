@@ -3,6 +3,7 @@ package off.iglitch.autorewarder;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -14,6 +15,7 @@ import android.provider.Settings;
 import android.view.View;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -65,10 +67,10 @@ public class MainActivity extends Activity {
         WebSettings settings = ui.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        settings.setAllowFileAccess(true);
-        settings.setAllowFileAccessFromFileURLs(true);
-        settings.setAllowUniversalAccessFromFileURLs(true);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        // The bundled page loads from android_asset, which needs none of these.
+        settings.setAllowFileAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
@@ -78,6 +80,20 @@ public class MainActivity extends Activity {
         ui.addJavascriptInterface(js, "Android");
         ui.setWebChromeClient(new WebChromeClient());
         ui.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                // Only the bundled page may run here, because it can read the
+                // link to the PC. Web links open in the phone's browser.
+                Uri uri = request.getUrl();
+                if (uri.toString().startsWith("file:///android_asset/www/")) return false;
+                if ("https".equalsIgnoreCase(uri.getScheme())) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                    } catch (ActivityNotFoundException ignored) {}
+                }
+                return true;
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 view.evaluateJavascript("window.onNativeReady && onNativeReady()", null);
@@ -278,7 +294,11 @@ public class MainActivity extends Activity {
         if (pendingApk != null && pendingApk.isFile()) {
             File apk = pendingApk;
             pendingApk = null;
-            installApk(apk);
+            if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                onUpdateFailed("install_permission_needed");
+            } else {
+                installApk(apk);
+            }
         }
         if (ui != null) {
             ui.evaluateJavascript("window.onAppResume && onAppResume()", null);
@@ -313,6 +333,7 @@ public class MainActivity extends Activity {
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:" + getPackageName())));
                 } catch (Exception e) {
+                    pendingApk = null;
                     onUpdateFailed("install_permission_needed");
                 }
                 return;

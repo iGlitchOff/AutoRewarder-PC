@@ -1,0 +1,89 @@
+name: Windows package
+
+# Builds both editions on Windows and tries them there. Publishing a pre-release
+# creates its vX.Y.Z tag, which starts this too: the release gets the ZIPs and
+# becomes the latest version only if they work, so nobody receives a broken one.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+
+    - name: Install dependencies
+      run: python -m pip install -r requirements.txt pyinstaller==6.22.2
+
+    - name: Run unit tests
+      run: python -m unittest discover -s scripts -p "test_*.py"
+
+    - name: Build the packages
+      run: |
+        version=$(python -c "from src.config import CURRENT_VERSION; print(CURRENT_VERSION, end='')")
+        if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+          echo "::error::The tag is $GITHUB_REF_NAME, but this code is $version."
+          exit 1
+        fi
+        python -m PyInstaller --noconfirm AutoRewarder_Updater.spec
+        python -m PyInstaller --noconfirm AutoRewarder.spec
+        python -m PyInstaller --noconfirm AutoRewarder_Portable.spec
+        python scripts/package_windows.py "$version"
+
+    - name: Try the packages
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release download --repo "$GITHUB_REPOSITORY" --pattern "*.zip" --dir published
+        python scripts/check_windows_build.py release-assets published
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: windows-packages
+        path: release-assets/*.zip
+        if-no-files-found: error
+        compression-level: 0
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: windows-packages
+        path: release-assets
+
+    - name: Add the ZIPs to the release and make it the latest version
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        gh release upload "$GITHUB_REF_NAME" release-assets/*.zip
+        gh release edit "$GITHUB_REF_NAME" --notes-file .github/release-notes.md \
+          --prerelease=false --latest
