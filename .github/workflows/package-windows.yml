@@ -1,7 +1,8 @@
 name: Windows package
 
-# Builds both editions on Windows and tries them there. A vX.Y.Z tag also leaves
-# the release as a draft, so the ZIPs can be checked before anyone gets them.
+# Builds both editions on Windows and tries them there. Publishing a pre-release
+# creates its vX.Y.Z tag, which starts this too: the release gets the ZIPs and
+# becomes the latest version only if they work, so nobody receives a broken one.
 on:
   pull_request:
     branches: [main]
@@ -61,7 +62,7 @@ jobs:
         if-no-files-found: error
         compression-level: 0
 
-  draft-release:
+  publish:
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
@@ -69,15 +70,20 @@ jobs:
       contents: write
 
     steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
     - uses: actions/download-artifact@v4
       with:
         name: windows-packages
         path: release-assets
 
-    - name: Leave the release as a draft
+    - name: Add the ZIPs to the release and make it the latest version
       env:
         GH_TOKEN: ${{ github.token }}
-      run: >
-        gh release create "$GITHUB_REF_NAME" release-assets/*.zip
-        --repo "$GITHUB_REPOSITORY" --verify-tag --draft
-        --title "AutoRewarder Windows $GITHUB_REF_NAME" --generate-notes
+        GH_REPO: ${{ github.repository }}
+      run: |
+        gh release upload "$GITHUB_REF_NAME" release-assets/*.zip
+        gh release edit "$GITHUB_REF_NAME" --notes-file .github/release-notes.md \
+          --prerelease=false --latest

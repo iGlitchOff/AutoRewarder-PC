@@ -256,10 +256,9 @@ python scripts/package_windows.py 4.4.12
 
 Los dos primeros números son los de la versión original de Safarsin, hoy 4.4. En cada publicación sube solo el último.
 
-1. Cambia el número en `src/config.py` y `AutoRewarder.iss`.
-2. Crea y sube la etiqueta, por ejemplo `v4.4.12`.
-3. GitHub compila en Windows, prueba los ZIP y deja la release como borrador.
-4. Revisa el borrador, escribe las novedades y publícalo. La aplicación se actualiza sola desde ese momento.
+1. Cambia el número en `src/config.py` y `AutoRewarder.iss`, y escribe las novedades en `.github/release-notes.md`.
+2. En GitHub, crea una release con la etiqueta `v` y el número nuevo, márcala como preliminar (**Set as a pre-release**) y publícala.
+3. GitHub compila en Windows, prueba los ZIP, los adjunta y la convierte en la última versión. Si algo falla, sigue como preliminar y nadie la recibe.
 
 Crear el instalador requiere Inno Setup 6:
 
