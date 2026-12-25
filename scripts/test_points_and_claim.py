@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from src import utils
 from src.api import AutoRewarderAPI
-from src.dailytasks import new_dashboard
+from src.dailytasks import DailySet, new_dashboard
 from src.stats.manager import StatsManager
 
 DASHBOARD = "https://rewards.bing.com/dashboard"
@@ -77,6 +77,45 @@ class PointsTests(TestCase):
         self.api._session_counts = {"pc": 20}
         self.api._record_session_stats()
         self.assertEqual(self.today_points(), 117)
+
+    def test_tasks_alone_count_on_every_dashboard_setting(self):
+        self.api.is_driver_loading = False
+        self.api.history = None
+        self.api.account_meta = Mock()
+        self.api.global_settings = Mock()
+        self.api.driver_manager = Mock()
+        self.api._quit_driver = Mock()
+        self.api._notify_progress = Mock()
+        self.api._run_visual_search_if_needed = Mock()
+        browser = self.api._driver
+        browser.window_handles = ["main"]
+
+        def visit(_driver):
+            browser.get(DASHBOARD)
+            return "legacy"
+
+        def finish_cards(_driver, _human, stop_event=None):
+            browser.balance += 30
+            return True
+
+        for variant in ("auto", "legacy"):
+            with self.subTest(variant=variant), patch(
+                "src.api.HumanBehavior"
+            ), TemporaryDirectory() as root:
+                self.path = Path(root) / "stats.json"
+                self.api.stats = StatsManager(str(self.path))
+                self.api._baseline_day = None
+                self.api._session_counts = dict.fromkeys(("cards", "earn", "quests"), 0)
+                browser.current_url = "about:blank"
+                self.api.driver_manager.setup_driver.return_value = browser
+                tasks = DailySet(str(Path(root) / "status.json"), None, variant)
+                tasks._detect_variant = visit
+                tasks._perform_legacy = finish_cards
+                self.api.daily_set = tasks
+                self.api._run_daily_only()
+                self.api._driver = browser
+                self.api._record_session_stats()
+                self.assertEqual(self.today_points(), 30)
 
     def test_reading_the_balance_restores_the_page_limit(self):
         self.api._read_final_balance()

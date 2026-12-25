@@ -34,6 +34,7 @@ jobs:
       run: |
         for script in gui/*.js; do node --check "$script"; done
         node scripts/test_stats_dashboard.js
+        node scripts/test_phone_link.js
         for file in phone.js phone.html i18n.js; do
           cmp "gui/$file" "android/app/src/main/assets/www/$file"
         done

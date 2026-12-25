@@ -10,6 +10,7 @@ import random
 import ctypes
 import platform
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -95,6 +96,15 @@ OPEN_REFRESH_MAX_AGE = 600.0
 # A run started during that read waits for it instead of being refused.
 BALANCE_READ_WAIT = 45.0
 
+_ACCOUNT_IN_USE = "Another AutoRewarder is using this account."
+
+# Windows often opens the app before Wi-Fi is up, and a search sent while
+# offline is lost. The run waits this long for a connection before trying anyway.
+LOGIN_NETWORK_WAIT = 180.0
+LOGIN_NETWORK_RETRY = 2.0
+# Leaves the last log line readable before the window closes itself.
+LOGIN_CLOSE_DELAY = 1.2
+
 # Naming prefix for the OS-level scheduled task / systemd unit. Each
 # account gets its own task: AutoRewarder.<account_id> on Windows,
 # autorewarder-<account_id>.{service,timer} on Linux. The unsuffixed
@@ -178,6 +188,9 @@ class AutoRewarderAPI:
         self._driver = None
         self.is_driver_loading = False
         self._run_lock = threading.Lock()
+        # The DriverManager reserved by the current run, even if the user
+        # changes accounts in the meantime.
+        self._run_browser = None
         # Serializes ad-hoc balance scrapes so concurrent refreshes can't open
         # two drivers on the same Edge profile at once.
         self._balance_lock = threading.Lock()
@@ -200,9 +213,10 @@ class AutoRewarderAPI:
         # advanced scheduling does not ask for one query at a time.
         self._query_pool = []
         self._query_pool_key = None
+        # True while this window belongs to a sign-in run and will close itself.
+        # It stays open if the run fails or the user presses Stop, so they can
+        # read the error or keep editing and run again.
         self._from_login = False
-        # A login-triggered run closes the GUI only when it finishes normally.
-        # A user pressing Stop must be able to keep editing and run again.
         self._manual_stop_requested = False
         self._login_thread_started = False
 
@@ -316,7 +330,7 @@ class AutoRewarderAPI:
     # ------------------------------------------------------------------
 
     def enable_login_autorun(self):
-        """Mark this process as launched by Windows sign-in."""
+        """This window was opened by Windows sign-in: run, then close itself."""
         self._from_login = True
         self._manual_stop_requested = False
 
@@ -325,7 +339,9 @@ class AutoRewarderAPI:
         if not self._from_login or self._login_thread_started:
             return False
         self._login_thread_started = True
-        threading.Thread(target=self._login_autorun, daemon=True).start()
+        threading.Thread(
+            target=self._login_autorun, daemon=True, name="sign-in-run"
+        ).start()
         return True
 
     def start_block_reason(self):
@@ -358,6 +374,14 @@ class AutoRewarderAPI:
                 "kind": "browser",
                 "message": "Wait for the browser to finish loading.",
             }
+        if not self.driver_manager.claim():
+            return {
+                "ok": False,
+                "error": "already_running",
+                "kind": "run",
+                "message": "A run is already in progress.",
+            }
+        self.driver_manager.release()
         return None
 
     def _login_command(self):
@@ -463,8 +487,37 @@ class AutoRewarderAPI:
             "reasons": reasons,
         }
 
+    def _wait_for_internet(self):
+        """
+        Give the connection time to come up after Windows starts.
+
+        Returns:
+            bool: False if the run was stopped meanwhile. True otherwise, even
+                past the limit, because a proxy can hide a working connection.
+        """
+        deadline = time.monotonic() + LOGIN_NETWORK_WAIT
+        announced = False
+        while True:
+            try:
+                socket.create_connection(("www.bing.com", 443), timeout=3).close()
+                return not self._stop_event.is_set()
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                self.log("[WARNING] No internet connection detected. Trying anyway.")
+                return True
+            if not announced:
+                announced = True
+                self.log("Sign-in run: waiting for the internet connection...")
+            if self._stop_event.wait(LOGIN_NETWORK_RETRY):
+                return False
+
     def _login_autorun(self):
-        """Windows sign-in: run leftover work, or quit if today is already done."""
+        """
+        Windows sign-in: run today's leftover work, then close the window.
+
+        It stays open only when the user took over or the run failed.
+        """
         try:
             waited = 0.0
             while self.is_driver_loading and waited < 90:
@@ -490,14 +543,43 @@ class AutoRewarderAPI:
                     self._webview_window.evaluate_js("set_running_ui(true)")
             except Exception:
                 pass
-            daily_only = work["pc"] == 0 and work["mobile"] == 0
-            self.main(
-                work["pc"], work["mobile"], daily_only=daily_only, run_context="login"
-            )
+            if self._wait_for_internet():
+                daily_only = work["pc"] == 0 and work["mobile"] == 0
+                self.main(
+                    work["pc"],
+                    work["mobile"],
+                    daily_only=daily_only,
+                    run_context="login",
+                )
         except Exception as e:
             self.log(f"[ERROR] Sign-in run failed: {e}")
-        if not self._manual_stop_requested:
-            self._quit_after_login()
+            self._from_login = False
+            return
+        if not self._manual_stop_requested and self._update_after_login():
+            return
+        if self._manual_stop_requested or self._run_lock.locked():
+            self._from_login = False
+            return
+        self.log("Sign-in run: finished. Closing.")
+        self._quit_after_login()
+
+    def _update_after_login(self):
+        """
+        Install an update that waited for the sign-in run.
+
+        Without this, a PC that only opens AutoRewarder at sign-in would never
+        update. The app was about to close, so the updater does not reopen it.
+
+        Returns:
+            bool: True when the updater took over and is closing this window.
+        """
+        if not self._update_notice:
+            return False
+        try:
+            return self._try_automatic_update(self._update_notice, closing=True)
+        except Exception as e:
+            self._safe_log(f"[WARNING] Automatic update skipped: {e}")
+            return False
 
     def _quit_after_login(self):
         """Close the GUI after a Windows-login auto-run."""
@@ -506,7 +588,7 @@ class AutoRewarderAPI:
             return
 
         def _close():
-            time.sleep(1.2)
+            time.sleep(LOGIN_CLOSE_DELAY)
             try:
                 window.destroy()
             except Exception:
@@ -520,8 +602,8 @@ class AutoRewarderAPI:
 
         Args:
             window: The webview window to attach.
-            at_sign_in (bool): opened by Windows sign-in, which must not start
-                any browser work.
+            at_sign_in (bool): opened by Windows sign-in. That run reads the
+                balance itself, so a second read would only delay it.
         """
         self._webview_window = window
         self.start_update_check()
@@ -752,9 +834,18 @@ class AutoRewarderAPI:
                 return
             time.sleep(300)
 
-    def _try_automatic_update(self, release):
+    def _try_automatic_update(self, release, closing=False):
+        """
+        Install a newer release without asking; True once the updater took over.
+
+        Args:
+            release (dict): Metadata of the latest published release.
+            closing (bool): The sign-in run is over and the app is about to
+                close, so it must not be reopened. Until then, a sign-in window
+                never updates: that would cut its run short.
+        """
         asset = automatic_asset([release], CURRENT_VERSION, is_portable_install())
-        if not asset or self._from_login:
+        if not asset or (self._from_login and not closing):
             return False
         tag, url, name, digest = asset
         target = Path(sys.executable)
@@ -781,6 +872,8 @@ class AutoRewarderAPI:
 
         package = ""
         handed_off = False
+        if closing:
+            self.log(f"Installing update {tag} before closing...")
         try:
             package = download_release_asset(url, name, sha256=digest)
             if not self._run_lock.acquire(blocking=False):
@@ -798,6 +891,7 @@ class AutoRewarderAPI:
                     name,
                     package,
                     automatic=True,
+                    restart=not closing,
                 )
                 handed_off = bool(result.get("ok"))
                 return handed_off
@@ -915,7 +1009,7 @@ class AutoRewarderAPI:
         return self.open_update_window(url, asset_name)
 
     def _launch_windows_updater(
-        self, source, url, asset_name, package="", *, automatic=False
+        self, source, url, asset_name, package="", *, automatic=False, restart=True
     ):
         with self._update_launch_lock:
             if self._update_launched:
@@ -948,6 +1042,8 @@ class AutoRewarderAPI:
                 args.extend(["--package", package])
             if automatic:
                 args.append("--automatic")
+            if not restart:
+                args.append("--no-restart")
 
             target_dir = os.path.dirname(sys.executable)
             try:
@@ -1167,9 +1263,8 @@ class AutoRewarderAPI:
         )
 
     def set_updater_theme(self, theme):
-        settings = self.global_settings.settings_for_update()
-        settings["updater_theme"] = normalize_updater_theme(theme)
-        self.global_settings.save_settings(settings)
+        with self.global_settings.editing() as settings:
+            settings["updater_theme"] = normalize_updater_theme(theme)
         return True
 
     def get_settings(self):
@@ -1203,9 +1298,8 @@ class AutoRewarderAPI:
         lang = str(lang or "auto").strip().lower()
         if lang not in ("auto", *SUPPORTED_UI_LANGUAGES):
             lang = "auto"
-        settings = self.global_settings.settings_for_update()
-        settings["ui_language"] = lang
-        self.global_settings.save_settings(settings)
+        with self.global_settings.editing() as settings:
+            settings["ui_language"] = lang
         resolved = self.ui_locale()
         for win in (
             self._webview_window,
@@ -1734,13 +1828,11 @@ class AutoRewarderAPI:
         valuable was already migrated during a previous upgrade cycle.
         """
         try:
-            settings = self.global_settings.settings_for_update()
+            if "schedule" in self.global_settings.get_settings():
+                with self.global_settings.editing() as settings:
+                    settings.pop("schedule", None)
         except OSError as e:
-            self._safe_log(f"[WARNING] Could not read settings.json: {e}")
-            return
-        if "schedule" in settings:
-            settings.pop("schedule", None)
-            self.global_settings.save_settings(settings)
+            self._safe_log(f"[WARNING] Could not update settings.json: {e}")
 
     def _detect_legacy_autostart(self):
         """
@@ -1876,9 +1968,8 @@ class AutoRewarderAPI:
 
         # Mark current schema applied so we don't re-run unnecessarily.
         try:
-            settings = self.global_settings.settings_for_update()
-            settings["autostart_schema_version"] = self._AUTOSTART_SCHEMA_VERSION
-            self.global_settings.save_settings(settings)
+            with self.global_settings.editing() as settings:
+                settings["autostart_schema_version"] = self._AUTOSTART_SCHEMA_VERSION
         except Exception:
             pass
 
@@ -2092,11 +2183,10 @@ class AutoRewarderAPI:
         """
         Build a Task Scheduler 1.2 XML for a daily run.
 
-        Key setting: <StartWhenAvailable>true</StartWhenAvailable>. Without
-        it, Windows silently skips a trigger that fired while the machine
-        was off (unlike systemd's Persistent=true). With it, the task
-        runs as soon as possible after the missed time at the next boot —
-        matching the Linux behavior.
+        <StartWhenAvailable>false</StartWhenAvailable> on purpose: a trigger
+        missed while the machine was off would otherwise start together with
+        the window that Windows opens at sign-in, on the same account. That
+        window already runs whatever is still pending today.
 
         Also: <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
         so laptop users on battery still get their run.
@@ -2166,12 +2256,9 @@ class AutoRewarderAPI:
         """
         Register a daily scheduled task via XML import.
 
-        Why XML instead of `schtasks /SC DAILY /ST HH:MM` flags: the
-        flag form doesn't expose StartWhenAvailable, so a trigger that
-        fires while the machine is off is silently skipped forever.
-        The XML form lets us flip StartWhenAvailable=true so a missed
-        trigger catches up at next boot — same behavior as systemd's
-        Persistent=true on the Linux side.
+        Why XML instead of `schtasks /SC DAILY /ST HH:MM` flags: the flag
+        form doesn't expose the battery, overlap and StartWhenAvailable
+        settings chosen in `_build_windows_task_xml`.
         """
         import tempfile
 
@@ -2402,12 +2489,11 @@ class AutoRewarderAPI:
         # Persist user intent FIRST so _sync_account_autostart reads the
         # new value when it queries is_autostart_enabled().
         try:
-            settings = self.global_settings.settings_for_update()
+            with self.global_settings.editing() as settings:
+                settings["autoStartUp"] = bool(enable)
         except OSError as e:
             self.log(f"[ERROR] Could not save the autostart setting: {e}")
             return False
-        settings["autoStartUp"] = bool(enable)
-        self.global_settings.save_settings(settings)
 
         # Always clean up legacy single-task / fire-on-login entries.
         self._cleanup_legacy_autostart()
@@ -2457,9 +2543,8 @@ class AutoRewarderAPI:
         if ok:
             # Mirror the state into global settings.json for the UI.
             try:
-                settings = self.global_settings.settings_for_update()
-                settings["autoStartUp"] = bool(enabled)
-                self.global_settings.save_settings(settings)
+                with self.global_settings.editing() as settings:
+                    settings["autoStartUp"] = bool(enabled)
             except OSError as e:
                 self._safe_log(f"[WARNING] Could not mirror autostart state: {e}")
         return ok
@@ -2498,9 +2583,8 @@ class AutoRewarderAPI:
         enabled = bool(enabled)
         try:
             self._write_login_run_key(enabled)
-            settings = self.global_settings.settings_for_update()
-            settings["launch_on_login"] = enabled
-            self.global_settings.save_settings(settings)
+            with self.global_settings.editing() as settings:
+                settings["launch_on_login"] = enabled
             self.log("Open on sign-in: " + ("enabled." if enabled else "disabled."))
             return True
         except Exception as e:
@@ -2724,6 +2808,13 @@ class AutoRewarderAPI:
                 "[WARNING] Cannot delete the active account while the bot is running."
             )
             return False
+        browser = DriverManager(edge_profile_path(account_id))
+        # The window itself may be reading the balance, which is soon over.
+        if not browser.claim(BALANCE_READ_WAIT):
+            self.log(f"[WARNING] {_ACCOUNT_IN_USE} Try again when it finishes.")
+            return False
+        browser.release()
+        was_current = account_id == self.account_manager.current_id()
 
         # Tear down the account's OS-level scheduled task BEFORE deletion
         # so the task name (which embeds the account_id) is still
@@ -2739,7 +2830,9 @@ class AutoRewarderAPI:
             self.log(f"[ERROR] {e}")
             return False
 
-        self._rebuild_account_context()
+        # A run may be using the current account's managers right now.
+        if was_current:
+            self._rebuild_account_context()
         self._broadcast_account_ui()
         return True
 
@@ -2797,7 +2890,18 @@ class AutoRewarderAPI:
         if self.driver_manager is None or self.account_meta is None:
             self.log("[ERROR] No account selected for setup.")
             return False
+        browser = self.driver_manager
+        # The window itself may be reading the balance, which is soon over.
+        if not browser.claim(BALANCE_READ_WAIT):
+            self.log(f"[WARNING] {_ACCOUNT_IN_USE} Try again when it finishes.")
+            return False
+        try:
+            return self._first_setup_in_edge()
+        finally:
+            browser.release()
 
+    def _first_setup_in_edge(self):
+        """Run First Setup once this account's Edge is reserved."""
         current = self.account_manager.get_current()
         label = current["label"] if current else "account"
         self.log(
@@ -3468,6 +3572,7 @@ class AutoRewarderAPI:
         driver_manager = self.driver_manager
         driver = None
         balance_claimed = False
+        browser_claimed = False
         try:
             if self._run_lock.locked() or self.is_driver_loading:
                 return
@@ -3482,6 +3587,9 @@ class AutoRewarderAPI:
                 self.account_manager.current_id() != account_id
                 or self.driver_manager is not driver_manager
             ):
+                return
+            browser_claimed = driver_manager.claim()
+            if not browser_claimed:
                 return
             driver = driver_manager.setup_driver(headless=True, background=True)
             tasks = self._collect_manual_quests(driver, account_id, driver_manager)
@@ -3501,6 +3609,8 @@ class AutoRewarderAPI:
                     driver_manager.close_running_edge(settle=False)
                 except Exception:
                     pass
+            if browser_claimed:
+                driver_manager.release()
             if balance_claimed:
                 self._balance_lock.release()
             self._manual_refreshing = False
@@ -3729,6 +3839,9 @@ class AutoRewarderAPI:
         # switch can't redirect this profile's balance to another account.
         stats = self.stats
         driver_manager = self.driver_manager
+        if not driver_manager.claim():
+            self._balance_lock.release()
+            return {"ok": False, "error": "busy"}
 
         self.log("Refreshing points balance…")
         if not silent:
@@ -3755,6 +3868,7 @@ class AutoRewarderAPI:
                     pass
             if not silent:
                 self._set_stats_loading(False)
+            driver_manager.release()
             self._balance_lock.release()
 
         if balance is None:
@@ -3973,14 +4087,12 @@ class AutoRewarderAPI:
             run_context = "scheduled"
         if self.account_manager.current_id() is None:
             self.log("[ERROR] No account selected. Add one via the dropdown.")
-            if self._webview_window:
-                self._webview_window.evaluate_js("enable_start_button()")
+            self._enable_start_button()
             return
 
         if self.account_meta is None or not self.account_meta.is_first_setup_done():
             self.log("[ERROR] First Setup has not been completed for this account.")
-            if self._webview_window:
-                self._webview_window.evaluate_js("enable_start_button()")
+            self._enable_start_button()
             return
 
         daily_only = bool(daily_only)
@@ -4023,38 +4135,8 @@ class AutoRewarderAPI:
                 "[WARNING] Advanced scheduling is enabled, but Schedule is off. Running normal pace."
             )
 
-        if not self._run_lock.acquire(blocking=False):
-            self.log("[WARNING] A run is already in progress.")
+        if not self._begin_run(unattended=run_context != "manual"):
             return
-
-        balance_lock = getattr(self, "_balance_lock", None)
-        if balance_lock is not None and not self._wait_for_balance_read(balance_lock):
-            self._run_lock.release()
-            self.log(
-                "[WARNING] A background read is using this profile. Try again shortly."
-            )
-            if self._webview_window:
-                self._webview_window.evaluate_js("enable_start_button()")
-            return
-
-        seq = self._run_seq
-        self._stop_event.clear()
-        if seq != self._run_seq:
-            try:
-                self._run_lock.release()
-            except Exception:
-                pass
-            self._safe_log("Stopped before start.")
-            return
-
-        # Reset per-run stats accumulators. _run_phase / _run_daily_only feed
-        # these; _record_session_stats() folds them into stats.json at the end.
-        self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
-        self._baseline_day = None
-        self._last_scraped_balance = None
-        self._live_balance_snapshot = None
-        self._daily_set_attempted = False
-        self._visual_search_attempted = False
 
         try:
             if daily_only:
@@ -4110,6 +4192,13 @@ class AutoRewarderAPI:
                 if not self._stop_event.is_set():
                     self._run_edge_browse_if_needed()
             else:
+                # Daily-first banks the fixed points before the long searches.
+                # Paced schedules keep that order inside each PC batch.
+                tasks_first = (
+                    not use_advanced
+                    and self.daily_set is not None
+                    and self._runs_daily_first()
+                )
                 if use_advanced:
                     duration = schedule.get("runDuration", 3)
                     qph = schedule.get("queriesPerHour", 10)
@@ -4122,10 +4211,6 @@ class AutoRewarderAPI:
                         search_delay_range=search_delay_range,
                     )
                 else:
-                    # Daily-first banks the fixed points before the long searches.
-                    tasks_first = self.daily_set is not None and (
-                        self._runs_daily_first()
-                    )
                     if tasks_first and not self._stop_event.is_set():
                         self._run_daily_only()
 
@@ -4135,6 +4220,7 @@ class AutoRewarderAPI:
                             count=pc_count,
                             do_daily_set=False,
                             search_delay_range=search_delay_range,
+                            read_balance=tasks_first,
                         )
 
                     if mobile_count > 0 and not self._stop_event.is_set():
@@ -4143,17 +4229,19 @@ class AutoRewarderAPI:
                             count=mobile_count,
                             do_daily_set=False,
                             search_delay_range=search_delay_range,
+                            read_balance=tasks_first,
                         )
 
-                    # Always verify dashboard items after searches. Each function
-                    # logs skip vs run from the live page (not status.json alone).
-                    if not self._stop_event.is_set() and self.daily_set is not None:
-                        if not tasks_first:
-                            self._run_daily_only()
-                        if not self._stop_event.is_set():
-                            self._run_bing_app_tasks()
-                        if not self._stop_event.is_set():
-                            self._run_edge_browse_if_needed()
+                # Always verify dashboard items after searches, whatever their
+                # pacing. Each function logs skip vs run from the live page
+                # (not status.json alone).
+                if not self._stop_event.is_set() and self.daily_set is not None:
+                    if not tasks_first:
+                        self._run_daily_only()
+                    if not self._stop_event.is_set():
+                        self._run_bing_app_tasks()
+                    if not self._stop_event.is_set():
+                        self._run_edge_browse_if_needed()
 
             if self._stop_event.is_set():
                 self.log("Stopped.")
@@ -4192,17 +4280,87 @@ class AutoRewarderAPI:
                     except Exception as e:
                         self.log(f"[WARNING] Failed to update deduplication date: {e}")
         finally:
-            # Persist this run's activity + balance before unlocking, so a
-            # GUI refresh triggered by enable_start_button() reads fresh stats.
+            self._end_run()
+
+    def _begin_run(self, unattended=False):
+        """
+        Reserve this account for one run and reset the run's counters.
+
+        Args:
+            unattended (bool): Nobody is there to press Start again, so wait
+                longer for another AutoRewarder that is using the account.
+
+        Returns:
+            bool: False if the run cannot start; nothing stays reserved then.
+        """
+        if not self._run_lock.acquire(blocking=False):
+            self.log("[WARNING] A run is already in progress.")
+            return False
+
+        seq = self._run_seq
+        browser = self.driver_manager
+        balance_lock = getattr(self, "_balance_lock", None)
+        problem = ""
+        if balance_lock is not None and not self._wait_for_balance_read(balance_lock):
+            problem = "A background read is using this profile. Try again shortly."
+        elif not browser.claim():
+            self.log(f"{_ACCOUNT_IN_USE} Waiting for it to finish...")
+            if not browser.claim(
+                BALANCE_READ_WAIT * (4 if unattended else 1),
+                cancelled=lambda: seq != self._run_seq,
+            ):
+                problem = f"{_ACCOUNT_IN_USE} Try again when it finishes."
+        if problem:
+            self._run_lock.release()
+            self.log(f"[WARNING] {problem}")
+            self._enable_start_button()
+            return False
+
+        self._stop_event.clear()
+        if seq != self._run_seq:
+            browser.release()
+            self._run_lock.release()
+            self._safe_log("Stopped before start.")
+            return False
+
+        # _run_phase / _run_daily_only feed these counters, and
+        # _record_session_stats() folds them into stats.json at the end.
+        self._run_browser = browser
+        self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
+        self._baseline_day = None
+        self._last_scraped_balance = None
+        self._live_balance_snapshot = None
+        self._daily_set_attempted = False
+        self._visual_search_attempted = False
+        return True
+
+    def _end_run(self):
+        """Save the run's results, then let another run use the account."""
+        # Persist before unlocking, so the refresh that enable_start_button()
+        # triggers in the window reads fresh stats.
+        try:
+            self._record_session_stats()
+        finally:
+            self._run_browser.release()
+            self._run_lock.release()
+        self._enable_start_button()
+
+    def _enable_start_button(self):
+        """Tell the window, if there is one, that a new run can start."""
+        if self._webview_window:
             try:
-                self._record_session_stats()
-            finally:
-                self._run_lock.release()
-            try:
-                if self._webview_window:
-                    self._webview_window.evaluate_js("enable_start_button()")
+                self._webview_window.evaluate_js("enable_start_button()")
             except Exception:
                 pass
+
+    def run_edge_minutes(self):
+        """Run only the leftover Edge-browsing minutes (button on the phone)."""
+        if not self._begin_run():
+            return
+        try:
+            self._run_edge_browse_if_needed()
+        finally:
+            self._end_run()
 
     def _capture_initial_balance(self, navigate=False):
         """
@@ -4547,6 +4705,10 @@ class AutoRewarderAPI:
                 return
             if run_daily_set:
                 self._daily_set_attempted = True
+                if self.daily_set.dashboard_variant != "auto":
+                    # Only "auto" opens the dashboard before touching a card,
+                    # which is when `on_ready` reads the starting balance.
+                    self._capture_initial_balance(navigate=True)
                 human = HumanBehavior(
                     self._driver,
                     show_cursor=True,
@@ -5245,7 +5407,12 @@ class AutoRewarderAPI:
         return True
 
     def _run_phase(
-        self, mobile, count, do_daily_set, search_delay_range=DEFAULT_SEARCH_DELAY
+        self,
+        mobile,
+        count,
+        do_daily_set,
+        search_delay_range=DEFAULT_SEARCH_DELAY,
+        read_balance=False,
     ):
         """
         Open a driver for a single phase (PC or Mobile), do `count` searches,
@@ -5257,6 +5424,8 @@ class AutoRewarderAPI:
             do_daily_set (bool): whether this phase may run the Daily Set (PC phase
                 only), after the searches unless "daily_first" is set
             search_delay_range (tuple): min/max delay range in seconds for each search
+            read_balance (bool): read the balance on the dashboard at the end, for
+                phases that no dashboard task follows
         """
         label = "Mobile" if mobile else "PC"
         if mobile:
@@ -5337,10 +5506,9 @@ class AutoRewarderAPI:
             if do_daily_set and not self._stop_event.is_set():
                 self._run_visual_search_if_needed()
 
-            # With the tasks first, nothing after these searches opens the
-            # dashboard, so read the balance there. Otherwise the counter on the
-            # current Bing page is a usable fallback when the Daily Set didn't run.
-            if self._runs_daily_first():
+            # Without a dashboard visit, the counter on the current Bing page is
+            # a usable fallback for the balance.
+            if read_balance:
                 self._read_final_balance()
             elif not ran_daily_set and not self._stop_event.is_set():
                 self._try_scrape_balance()

@@ -7,8 +7,6 @@ DOM-side card detection and click logic live in `RewardsCard` (card.py); this
 module just decides which sections exist, classifies their cards, and loops.
 """
 
-import json
-import os
 import random
 import time
 from datetime import date
@@ -18,6 +16,8 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
+from ..accounts.settings import UNREADABLE, _read_json, _write_json
+from ..storage import file_lock
 from .card import RewardsCard
 from .card_js import CardStatus
 
@@ -57,6 +57,10 @@ _IS_LEGACY_JS = (
     " || document.querySelector('mee-rewards-more-activities-card'));"
 )
 _IS_NEW_JS = "return !!(window.__next_f || document.getElementById('dailyset'));"
+
+
+# Counters read from the live dashboard and shown until the day ends.
+LIVE_KEYS = ("daily", "edge", "checkin", "search", "claim", "news", "resetHours")
 
 
 class DailySet:
@@ -115,22 +119,29 @@ class DailySet:
 
     def _read_status(self):
         """Return status.json as a dict, or {} if missing/unreadable."""
-        if not os.path.exists(self.status_file):
-            return {}
-        try:
-            with open(self.status_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-            return data if isinstance(data, dict) else {}
-        except Exception:
+        data = _read_json(self.status_file, {})
+        if data is UNREADABLE:
             self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-            return {}
+        return data if isinstance(data, dict) else {}
 
-    def _write_status(self, data):
-        os.makedirs(os.path.dirname(self.status_file), exist_ok=True)
-        temp_file = self.status_file + ".tmp"
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(data, file, indent=4)
-        os.replace(temp_file, self.status_file)
+    def _update_status(self, change):
+        """
+        Apply `change(data)` to status.json, keeping what others save meanwhile.
+
+        The phone, the window and a scheduled run all write here. A file that
+        stays busy only costs a repeated check later, so it never stops a run.
+        """
+        try:
+            with file_lock(self.status_file):
+                data = _read_json(self.status_file, {})
+                if data is UNREADABLE:
+                    raise OSError("the file is in use")
+                if not isinstance(data, dict):
+                    data = {}
+                change(data)
+                _write_json(self.status_file, data)
+        except OSError as e:
+            self._log(f"[WARNING] Could not save today's task status: {e}")
 
     def _status_is_today(self, key):
         return self._read_status().get(key) == str(date.today())
@@ -154,12 +165,14 @@ class DailySet:
         live_today = live.get("date") == today
 
         def _frac_pending(pair):
+            """True/False for a counter like 1/3, or None if it says nothing."""
             if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
                 return None
             try:
-                return int(pair[0]) < int(pair[1]) and int(pair[1]) > 0
+                done, total = int(pair[0]), int(pair[1])
             except (TypeError, ValueError):
                 return None
+            return done < total if total > 0 else None
 
         pending_bits = []
         if live_today:
@@ -178,7 +191,11 @@ class DailySet:
         if pending_bits:
             daily = "partial"
             remaining = max(remaining, len(pending_bits))
-        elif live_today and not pending_bits:
+        elif live_today and (
+            _frac_pending(live.get("daily")) is False or (daily_done and not remaining)
+        ):
+            # Today's snapshot alone proves nothing: the phone creates it too
+            # when it reports a check-in or the news.
             daily = "done"
         elif daily_done and remaining > 0:
             daily = "partial"
@@ -195,7 +212,7 @@ class DailySet:
         elif live_today and _frac_pending(live.get("checkin")) is False:
             checkin = "done"
 
-        news = data.get("news_progress") or _flag("last_news_date")
+        news = _flag("last_news_date")
         if live_today and _frac_pending(live.get("news")) is True:
             news = "pending"
         elif live_today and _frac_pending(live.get("news")) is False:
@@ -231,10 +248,9 @@ class DailySet:
     def mark_as_completed(self):
         """Mark the daily set as completed for today."""
         today = str(date.today())
-        data = self._read_status()
-        data["last_daily_set_date"] = today
-        data["daily_remaining"] = 0
-        self._write_status(data)
+        self._update_status(
+            lambda data: data.update(last_daily_set_date=today, daily_remaining=0)
+        )
 
     def save_daily_progress(self, totals):
         """Persist remaining daily-set cards after a pass so the next run can resume."""
@@ -242,41 +258,29 @@ class DailySet:
         total = int(totals.get("total") or 0)
         final = int(totals.get("final") or 0)
         remaining = max(0, total - final) if total else 0
-        data = self._read_status()
-        data["daily_remaining"] = remaining
+        changes = {"daily_remaining": remaining}
         if remaining == 0 and total:
-            data["last_daily_set_date"] = str(date.today())
-        self._write_status(data)
+            changes["last_daily_set_date"] = str(date.today())
+        self._update_status(lambda data: data.update(changes))
         return remaining
 
     def save_live_snapshot(self, progress):
         """Store live Rewards counters so the UI pill cannot lie from status.json."""
         progress = progress if isinstance(progress, dict) else {}
-        data = self._read_status()
         today = str(date.today())
-        snap = data.get("live") if isinstance(data.get("live"), dict) else {}
-        if snap.get("date") != today:
-            snap = {"date": today}
-        else:
-            snap["date"] = today
-        for key in (
-            "daily",
-            "edge",
-            "checkin",
-            "search",
-            "claim",
-            "news",
-            "resetHours",
-        ):
-            if key not in progress:
-                continue
-            value = progress.get(key)
-            if value in (None, "", [], {}):
-                continue
-            snap[key] = value
-        data["live"] = snap
-        self._write_status(data)
-        return snap
+        counters = {
+            key: progress[key]
+            for key in LIVE_KEYS
+            if progress.get(key) not in (None, "", [], {})
+        }
+
+        def merge(data):
+            snapshot = data.get("live")
+            if not isinstance(snapshot, dict) or snapshot.get("date") != today:
+                snapshot = {"date": today}
+            data["live"] = {**snapshot, **counters}
+
+        self._update_status(merge)
 
     # -- Status persistence (visual search) --------------------------------------------------
 
@@ -288,118 +292,55 @@ class DailySet:
             bool: True if the visual search should be performed, False if it has
                   already been completed today.
         """
-        today = str(date.today())
-
-        if not os.path.exists(self.status_file):
-            return True
-
-        try:
-            with open(self.status_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-
-                return data.get("last_visual_search_date") != today
-
-        except Exception:
-            self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-            return True
+        return not self._status_is_today("last_visual_search_date")
 
     def mark_visual_search_as_completed(self):
         """Mark the visual search as completed for today."""
         today = str(date.today())
-
-        data = {}
-
-        if os.path.exists(self.status_file):
-            try:
-                with open(self.status_file, "r", encoding="utf-8") as file:
-                    data = json.load(file)
-            except Exception:
-                self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-
-        data["last_visual_search_date"] = today
-
-        os.makedirs(os.path.dirname(self.status_file), exist_ok=True)
-
-        temp_file = self.status_file + ".tmp"
-
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(data, file, indent=4)
-
-        os.replace(temp_file, self.status_file)
+        self._update_status(lambda data: data.update(last_visual_search_date=today))
 
     def should_perform_checkin(self):
         """True when today's Bing-app check-in has not been recorded yet."""
         return not self._status_is_today("last_checkin_date")
 
-    def mark_checkin_as_completed(self, progress=None):
-        data = self._read_status()
-        data["last_checkin_date"] = str(date.today())
-        if progress:
-            data["checkin_progress"] = progress
-        self._write_status(data)
+    def mark_checkin_as_completed(self):
+        """Mark the Bing-app check-in as completed for today."""
+        today = str(date.today())
+        self._update_status(lambda data: data.update(last_checkin_date=today))
 
     def should_perform_news(self):
         """True when today's read-to-earn news pass has not been recorded yet."""
         return not self._status_is_today("last_news_date")
 
-    def mark_news_as_completed(self, progress=None):
-        data = self._read_status()
-        data["last_news_date"] = str(date.today())
-        if progress:
-            data["news_progress"] = progress
-        self._write_status(data)
+    def mark_news_as_completed(self):
+        """Mark the read-to-earn news pass as completed for today."""
+        today = str(date.today())
+        self._update_status(lambda data: data.update(last_news_date=today))
 
     def get_used_visual_search_images(self):
         """
         Returns the list of visual search image IDs that have already been used.
         """
-        if not os.path.exists(self.status_file):
+        used_images = self._read_status().get("used_visual_search_images")
+        if not isinstance(used_images, list):
             return []
-
-        try:
-            with open(self.status_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
-
-            used_images = data.get("used_visual_search_images", [])
-
-            cleaned_images = []
-            for image_id in used_images:
-                if isinstance(image_id, int) and 1 <= image_id <= 30:
-                    cleaned_images.append(image_id)
-                else:
-                    self._log(
-                        f"[WARNING] Ignored invalid image ID from status file: {image_id}"
-                    )
-
-            return cleaned_images
-
-        except Exception:
-            self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-            return []
+        cleaned_images = []
+        for image_id in used_images:
+            if isinstance(image_id, int) and 1 <= image_id <= 30:
+                cleaned_images.append(image_id)
+            else:
+                self._log(
+                    f"[WARNING] Ignored invalid image ID from status file: {image_id}"
+                )
+        return cleaned_images
 
     def save_used_visual_search_images(self, used_images):
         """
         Save the list of used visual search image IDs to the status file.
         """
-        data = {}
-
-        if os.path.exists(self.status_file):
-            try:
-                with open(self.status_file, "r", encoding="utf-8") as file:
-                    data = json.load(file)
-            except Exception:
-                self._log(f"[ERROR] Failed to read status file: {self.status_file}")
-
-        data["used_visual_search_images"] = used_images
-
-        os.makedirs(os.path.dirname(self.status_file), exist_ok=True)
-
-        temp_file = self.status_file + ".tmp"
-
-        with open(temp_file, "w", encoding="utf-8") as file:
-            json.dump(data, file, indent=4)
-
-        os.replace(temp_file, self.status_file)
+        self._update_status(
+            lambda data: data.update(used_visual_search_images=used_images)
+        )
 
     # -- Section processing ----------------------------------------------------
 

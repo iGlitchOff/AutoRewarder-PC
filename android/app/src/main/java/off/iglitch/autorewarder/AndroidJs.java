@@ -38,6 +38,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
 import org.json.JSONObject;
 
 public class AndroidJs {
@@ -125,6 +128,22 @@ public class AndroidJs {
         try {
             return activity.getPackageManager()
                     .getPackageInfo(activity.getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** HMAC-SHA256 in hex. WebView crypto.subtle is unavailable on file:// pages. */
+    @JavascriptInterface
+    public String hmacSha256(String key, String text) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            StringBuilder out = new StringBuilder(64);
+            for (byte b : mac.doFinal(text.getBytes(StandardCharsets.UTF_8))) {
+                out.append(String.format(Locale.US, "%02x", b));
+            }
+            return out.toString();
         } catch (Exception e) {
             return "";
         }

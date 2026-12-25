@@ -10,7 +10,7 @@ import os
 import platform
 import sys
 
-# Compared to GitHub release tags. This local build includes the compatible 4.4
+# Compared to GitHub release tags. This local build includes the compatible 4.5
 # updates while retaining the custom mobile and desktop features.
 GITHUB_VERSION = "4.5"
 # Fork releases increment only the patch number on this upstream base.

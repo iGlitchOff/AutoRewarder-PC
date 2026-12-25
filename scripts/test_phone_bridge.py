@@ -161,6 +161,16 @@ class BridgeTests(TestCase):
                 self.assertEqual(self.request(url, {"ok": True}, first)[0], 200)
             record.assert_called_once()
 
+    def test_a_run_does_not_wait_for_a_phone_linked_to_another_process(self):
+        token = self.pair()
+        # A scheduled run has its own bridge but reads the same phone list.
+        scheduled = PhoneBridge(self.api)
+        self.assertEqual(len(self.bridge._online_phones()), 1)
+        self.assertEqual(scheduled._online_phones(), [])
+        self.assertIsNone(scheduled.enqueue("news"))
+        self.assertEqual(scheduled._read_device("/me", token)[0], 200)
+        self.assertEqual(len(scheduled._online_phones()), 1)
+
     def test_stop_and_timeout_retire_pending_work(self):
         token = self.pair()
         self.assertFalse(

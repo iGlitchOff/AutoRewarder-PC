@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+import AutoRewarder_CLI as cli
 from src.accounts import manager
 
 
@@ -41,6 +42,24 @@ class AccountPersistenceTests(TestCase):
         self.manager.create("Two")
         self.manager.rename(first["id"], "Renamed")
         self.assertEqual([a["label"] for a in self.manager.list()], ["Renamed", "Two"])
+
+    def test_a_scheduled_run_keeps_the_account_chosen_in_the_window(self):
+        chosen, scheduled = self.manager.create("One"), self.manager.create("Two")
+        self.settings.reset_mock()
+        self.settings.get_current_account_id.return_value = chosen["id"]
+        api = Mock(account_manager=manager.AccountManager(self.settings))
+        api.account_meta.account_id = chosen["id"]
+        account = {**scheduled, "first_setup_done": True}
+        with patch.object(cli, "AccountMetaManager"), patch.object(
+            cli, "make_account_logger"
+        ):
+            self.assertTrue(
+                cli._run_account(api, account, pc_override=1, mobile_override=0)
+            )
+        self.assertEqual(api.account_manager.current_id(), scheduled["id"])
+        api._rebuild_account_context.assert_called_once_with()
+        self.settings.set_current_account_id.assert_not_called()
+        self.assertEqual(self.manager.current_id(), chosen["id"])
 
     def test_unreadable_index_is_never_overwritten(self):
         for raw in (b"{", b'{"id":"old"}', b"[null]", b'"\xff"'):

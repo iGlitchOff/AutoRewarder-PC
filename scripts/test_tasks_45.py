@@ -209,14 +209,21 @@ class OptionTests(TestCase):
         api._run_seq = 0
         api._phone_bridge = Mock(return_value=None)
         api._record_session_stats = Mock()
+        api.driver_manager = Mock()
         api.daily_set = Mock()
-        api._run_phase = lambda mobile, **_kw: steps.append(
-            "mobile" if mobile else "pc"
-        )
+        balance_reads = []
+
+        def run_phase(mobile, read_balance, **_kw):
+            steps.append("mobile" if mobile else "pc")
+            balance_reads.append(read_balance)
+
+        api._run_phase = run_phase
         api._run_daily_only = lambda: steps.append("tasks")
         api._run_bing_app_tasks = lambda: steps.append("app")
         api._run_edge_browse_if_needed = lambda: steps.append("edge")
         api.main(1, 1)
+        # Searches that end the run must read the balance themselves.
+        self.assertEqual(balance_reads, [steps[0] == "tasks"] * 2)
         return steps
 
     def test_tasks_run_once_after_or_before_the_searches(self):
@@ -264,7 +271,7 @@ class OptionTests(TestCase):
             self.settings.get_daily_first.return_value = True
             self.assertEqual(
                 self.order_of_a_paced_batch(),
-                ["tasks", "searches", "visual", "balance"],
+                ["tasks", "searches", "visual"],
             )
 
     def test_daily_tasks_off_still_runs_visual_search_and_reads_balance(self):

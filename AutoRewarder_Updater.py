@@ -65,6 +65,8 @@ class UpdaterAPI:
         target = self.transaction.target
         if _process_is_running(self.args.parent_pid):
             raise OSError("AutoRewarder is still running.")
+        if self.args.no_restart:
+            return
         subprocess.Popen([str(target)], cwd=target.parent, close_fds=True)
 
     def _close(self):
@@ -233,6 +235,8 @@ def main():
     parser.add_argument("--package", default="")
     parser.add_argument("--theme", default="gray")
     parser.add_argument("--automatic", action="store_true")
+    # The sign-in run had finished and closed the app, so leave it closed.
+    parser.add_argument("--no-restart", action="store_true")
     args = parser.parse_args()
     api = UpdaterAPI(args)
     if args.automatic:
@@ -251,7 +255,10 @@ def main():
         logging.info("Applying background update: %s", args.asset)
         api._run()
         if api.can_close:
-            logging.info("Background update finished; AutoRewarder relaunched.")
+            logging.info(
+                "Background update finished; AutoRewarder %s.",
+                "stays closed" if args.no_restart else "relaunched",
+            )
         return
 
     import webview

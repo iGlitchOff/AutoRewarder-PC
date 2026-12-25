@@ -12,6 +12,7 @@ from selenium.webdriver.edge.options import Options
 from selenium.webdriver.edge.service import Service
 
 from ..config import APP_DIR
+from ..storage import ProcessLock
 
 _CLOSED_BROWSER_NEEDLES = (
     "no such window",
@@ -49,8 +50,15 @@ def is_browser_closed_error(exc: Exception) -> bool:
     cls_name = exc.__class__.__name__.lower()
     if any(name in cls_name for name in _CLOSED_BROWSER_EXC_NAMES):
         return True
-    msg = str(exc).lower()
+    # Chromium's error for a lost connection also says "disconnected", but the
+    # browser is still there and the run can go on when the network returns.
+    msg = str(exc).lower().replace("err_internet_disconnected", "")
     return any(needle in msg for needle in _CLOSED_BROWSER_NEEDLES)
+
+
+def _version_key(name):
+    """Sort 152.0.4191.100 after 152.0.4191.66, which plain text does not."""
+    return [int(part) if part.isdigit() else -1 for part in name.split(".")]
 
 
 class DriverManager:
@@ -78,6 +86,40 @@ class DriverManager:
         self._driver_processes = []
         self._native_processes = []
         self._killing = False
+        self._claim = None
+
+    def claim(self, timeout=0.0, cancelled=None):
+        """
+        Reserve this account's Edge for this process until `release`.
+
+        The window, a scheduled run, and a sign-in run are separate processes,
+        and opening Edge on a profile first closes the Edge already using it.
+        Without this, opening the window during a scheduled run cut it short.
+
+        Args:
+            timeout (float): Seconds to wait for another AutoRewarder.
+            cancelled (callable, optional): Returns True to stop waiting.
+
+        Returns:
+            bool: False if another AutoRewarder is still using the account.
+        """
+        profile = self._managed_profile()
+        if not profile:
+            return True  # Nothing to reserve: setup_driver refuses to open it.
+        lock = ProcessLock(profile + ".lock")
+        try:
+            if not lock.acquire(timeout, cancelled):
+                return False
+        except OSError:
+            return True  # Without a lock file, work as if nobody else were here.
+        self._claim = lock
+        return True
+
+    def release(self):
+        """Let other AutoRewarder processes open this account's Edge again."""
+        lock, self._claim = self._claim, None
+        if lock is not None:
+            lock.release()
 
     @property
     def user_data_dir(self):
@@ -119,8 +161,7 @@ class DriverManager:
                     versions.append(name)
         except OSError:
             return ""
-        versions.sort()
-        return versions[-1] if versions else ""
+        return max(versions, key=_version_key, default="")
 
     def _msedgedriver_path(self):
         """Prefer the cached msedgedriver that matches this Edge build."""
@@ -134,7 +175,10 @@ class DriverManager:
                 return exact
             prefix = ".".join(ver.split(".")[:3])
             try:
-                names = sorted(n for n in os.listdir(cache) if n.startswith(prefix))
+                names = sorted(
+                    (n for n in os.listdir(cache) if n.startswith(prefix)),
+                    key=_version_key,
+                )
             except OSError:
                 names = []
             for name in reversed(names):

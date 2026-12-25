@@ -198,7 +198,7 @@ No compartas estas carpetas públicamente. Pueden contener sesiones, perfiles de
 
 - **Hide browser**: ejecuta el navegador oculto cuando el flujo lo permite. Para diagnosticar problemas, déjalo desactivado.
 - **Auto start**: permite iniciar ejecuciones programadas con Windows.
-- **Launch on login**: abre la aplicación al iniciar sesión en Windows.
+- **Open AutoRewarder when you sign in**: al iniciar sesión en Windows abre la ventana, hace las búsquedas y tareas pendientes del día con la cuenta seleccionada y se cierra sola al terminar. Si pulsas **Stop** o algo falla, la ventana queda abierta.
 - **PC searches / Mobile searches**: cantidades por ejecución.
 - **Language**: automático o idioma elegido para la interfaz.
 - **Account**: cuenta actualmente activa.
@@ -241,7 +241,7 @@ pip install -r requirements.txt
 python AutoRewarder.py
 ```
 
-Para comprobar el proyecto, ejecuta `python -m unittest discover -s scripts -p "test_*.py"` y `node scripts/test_stats_dashboard.js`.
+Para comprobar el proyecto, ejecuta `python -m unittest discover -s scripts -p "test_*.py"` y los `test_*.js` de `scripts` con `node`.
 
 Para compilar y empaquetar las dos ediciones de Windows, instala PyInstaller en el entorno activo y construye el actualizador primero.
 
@@ -251,6 +251,14 @@ python -m PyInstaller --noconfirm --clean AutoRewarder.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder_Portable.spec
 python scripts/package_windows.py 4.5.20
 ```
+
+### Publicar una versión
+
+Los dos primeros números son los de la versión original de Safarsin, hoy 4.5. En cada publicación sube solo el último.
+
+1. Cambia el número en `src/config.py` y `AutoRewarder.iss`, y escribe las novedades en `.github/release-notes.md`.
+2. En GitHub, crea una release con la etiqueta `v` y el número nuevo, márcala como preliminar (**Set as a pre-release**) y publícala.
+3. GitHub compila en Windows, prueba los ZIP, los adjunta y la convierte en la última versión. Si algo falla, sigue como preliminar y nadie la recibe.
 
 Crear el instalador requiere Inno Setup 6:
 
