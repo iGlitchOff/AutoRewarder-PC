@@ -733,7 +733,8 @@ class PhoneBridge:
             ).start()
             return 200, {"ok": True, **queries}
         if path == "/pc/stop":
-            self.api.stop()
+            # A person pressed Stop, so a sign-in window must not close itself.
+            self.api.stop(True)
             return 200, {"ok": True, "stopped": True}
         if path in ("/phone/unlink", "/phone/forget"):
             removed = self.unlink(phone["id"])
@@ -809,17 +810,7 @@ class PhoneBridge:
                 counts = self._queries()
                 self.api.main(counts["pc"], counts["mobile"], False)
             elif mode == "edge":
-                self.api._stop_event.clear()
-                try:
-                    self.api._run_edge_browse_if_needed()
-                finally:
-                    if window is not None:
-                        try:
-                            window.evaluate_js(
-                                "typeof enable_start_button==='function'&&enable_start_button();"
-                            )
-                        except Exception:
-                            pass
+                self.api.run_edge_minutes()
             else:
                 self.api.main(0, 0, True)
         except Exception as e:

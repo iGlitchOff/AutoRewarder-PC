@@ -12,6 +12,7 @@ from selenium.webdriver.edge.options import Options
 from selenium.webdriver.edge.service import Service
 
 from ..config import APP_DIR
+from ..storage import ProcessLock
 
 _CLOSED_BROWSER_NEEDLES = (
     "no such window",
@@ -78,6 +79,40 @@ class DriverManager:
         self._driver_processes = []
         self._native_processes = []
         self._killing = False
+        self._claim = None
+
+    def claim(self, timeout=0.0, cancelled=None):
+        """
+        Reserve this account's Edge for this process until `release`.
+
+        The window, a scheduled run, and a sign-in run are separate processes,
+        and opening Edge on a profile first closes the Edge already using it.
+        Without this, opening the window during a scheduled run cut it short.
+
+        Args:
+            timeout (float): Seconds to wait for another AutoRewarder.
+            cancelled (callable, optional): Returns True to stop waiting.
+
+        Returns:
+            bool: False if another AutoRewarder is still using the account.
+        """
+        profile = self._managed_profile()
+        if not profile:
+            return True  # Nothing to reserve: setup_driver refuses to open it.
+        lock = ProcessLock(profile + ".lock")
+        try:
+            if not lock.acquire(timeout, cancelled):
+                return False
+        except OSError:
+            return True  # Without a lock file, work as if nobody else were here.
+        self._claim = lock
+        return True
+
+    def release(self):
+        """Let other AutoRewarder processes open this account's Edge again."""
+        lock, self._claim = self._claim, None
+        if lock is not None:
+            lock.release()
 
     @property
     def user_data_dir(self):

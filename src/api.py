@@ -95,6 +95,8 @@ OPEN_REFRESH_MAX_AGE = 600.0
 # A run started during that read waits for it instead of being refused.
 BALANCE_READ_WAIT = 30.0
 
+_ACCOUNT_IN_USE = "Another AutoRewarder is using this account."
+
 # Windows often opens the app before Wi-Fi is up, and a search sent while
 # offline is lost. The run waits this long for a connection before trying anyway.
 LOGIN_NETWORK_WAIT = 180.0
@@ -181,6 +183,9 @@ class AutoRewarderAPI:
         self._driver = None
         self.is_driver_loading = False
         self._run_lock = threading.Lock()
+        # The DriverManager reserved by the current run, even if the user
+        # changes accounts in the meantime.
+        self._run_browser = None
         # Serializes ad-hoc balance scrapes so concurrent refreshes can't open
         # two drivers on the same Edge profile at once.
         self._balance_lock = threading.Lock()
@@ -360,6 +365,14 @@ class AutoRewarderAPI:
                 "kind": "browser",
                 "message": "Wait for the browser to finish loading.",
             }
+        if not self.driver_manager.claim():
+            return {
+                "ok": False,
+                "error": "already_running",
+                "kind": "run",
+                "message": "A run is already in progress.",
+            }
+        self.driver_manager.release()
         return None
 
     def _login_command(self):
@@ -2747,6 +2760,13 @@ class AutoRewarderAPI:
                 "[WARNING] Cannot delete the active account while the bot is running."
             )
             return False
+        browser = DriverManager(edge_profile_path(account_id))
+        # The window itself may be reading the balance, which is soon over.
+        if not browser.claim(BALANCE_READ_WAIT):
+            self.log(f"[WARNING] {_ACCOUNT_IN_USE} Try again when it finishes.")
+            return False
+        browser.release()
+        was_current = account_id == self.account_manager.current_id()
 
         # Tear down the account's OS-level scheduled task BEFORE deletion
         # so the task name (which embeds the account_id) is still
@@ -2762,7 +2782,9 @@ class AutoRewarderAPI:
             self.log(f"[ERROR] {e}")
             return False
 
-        self._rebuild_account_context()
+        # A run may be using the current account's managers right now.
+        if was_current:
+            self._rebuild_account_context()
         self._broadcast_account_ui()
         return True
 
@@ -2820,7 +2842,18 @@ class AutoRewarderAPI:
         if self.driver_manager is None or self.account_meta is None:
             self.log("[ERROR] No account selected for setup.")
             return False
+        browser = self.driver_manager
+        # The window itself may be reading the balance, which is soon over.
+        if not browser.claim(BALANCE_READ_WAIT):
+            self.log(f"[WARNING] {_ACCOUNT_IN_USE} Try again when it finishes.")
+            return False
+        try:
+            return self._first_setup_in_edge()
+        finally:
+            browser.release()
 
+    def _first_setup_in_edge(self):
+        """Run First Setup once this account's Edge is reserved."""
         current = self.account_manager.get_current()
         label = current["label"] if current else "account"
         self.log(
@@ -3470,6 +3503,7 @@ class AutoRewarderAPI:
         driver_manager = self.driver_manager
         driver = None
         balance_claimed = False
+        browser_claimed = False
         try:
             if self._run_lock.locked() or self.is_driver_loading:
                 return
@@ -3484,6 +3518,9 @@ class AutoRewarderAPI:
                 self.account_manager.current_id() != account_id
                 or self.driver_manager is not driver_manager
             ):
+                return
+            browser_claimed = driver_manager.claim()
+            if not browser_claimed:
                 return
             driver = driver_manager.setup_driver(headless=True, background=True)
             tasks = self._collect_manual_quests(driver, account_id, driver_manager)
@@ -3503,6 +3540,8 @@ class AutoRewarderAPI:
                     driver_manager.close_running_edge(settle=False)
                 except Exception:
                     pass
+            if browser_claimed:
+                driver_manager.release()
             if balance_claimed:
                 self._balance_lock.release()
             self._manual_refreshing = False
@@ -3731,6 +3770,9 @@ class AutoRewarderAPI:
         # switch can't redirect this profile's balance to another account.
         stats = self.stats
         driver_manager = self.driver_manager
+        if not driver_manager.claim():
+            self._balance_lock.release()
+            return {"ok": False, "error": "busy"}
 
         self.log("Refreshing points balance…")
         if not silent:
@@ -3756,6 +3798,7 @@ class AutoRewarderAPI:
                     pass
             if not silent:
                 self._set_stats_loading(False)
+            driver_manager.release()
             self._balance_lock.release()
 
         if balance is None:
@@ -3974,14 +4017,12 @@ class AutoRewarderAPI:
             run_context = "scheduled"
         if self.account_manager.current_id() is None:
             self.log("[ERROR] No account selected. Add one via the dropdown.")
-            if self._webview_window:
-                self._webview_window.evaluate_js("enable_start_button()")
+            self._enable_start_button()
             return
 
         if self.account_meta is None or not self.account_meta.is_first_setup_done():
             self.log("[ERROR] First Setup has not been completed for this account.")
-            if self._webview_window:
-                self._webview_window.evaluate_js("enable_start_button()")
+            self._enable_start_button()
             return
 
         daily_only = bool(daily_only)
@@ -4024,38 +4065,8 @@ class AutoRewarderAPI:
                 "[WARNING] Advanced scheduling is enabled, but Schedule is off. Running normal pace."
             )
 
-        if not self._run_lock.acquire(blocking=False):
-            self.log("[WARNING] A run is already in progress.")
+        if not self._begin_run(unattended=run_context != "manual"):
             return
-
-        balance_lock = getattr(self, "_balance_lock", None)
-        if balance_lock is not None and not self._wait_for_balance_read(balance_lock):
-            self._run_lock.release()
-            self.log(
-                "[WARNING] A background read is using this profile. Try again shortly."
-            )
-            if self._webview_window:
-                self._webview_window.evaluate_js("enable_start_button()")
-            return
-
-        seq = self._run_seq
-        self._stop_event.clear()
-        if seq != self._run_seq:
-            try:
-                self._run_lock.release()
-            except Exception:
-                pass
-            self._safe_log("Stopped before start.")
-            return
-
-        # Reset per-run stats accumulators. _run_phase / _run_daily_only feed
-        # these; _record_session_stats() folds them into stats.json at the end.
-        self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
-        self._baseline_day = None
-        self._last_scraped_balance = None
-        self._live_balance_snapshot = None
-        self._daily_set_attempted = False
-        self._visual_search_attempted = False
 
         try:
             if daily_only:
@@ -4125,14 +4136,15 @@ class AutoRewarderAPI:
                             search_delay_range=search_delay_range,
                         )
 
-                    # Always verify dashboard items after searches. Each function
-                    # logs skip vs run from the live page (not status.json alone).
-                    if not self._stop_event.is_set() and self.daily_set is not None:
-                        self._run_daily_only()
-                        if not self._stop_event.is_set():
-                            self._run_bing_app_tasks()
-                        if not self._stop_event.is_set():
-                            self._run_edge_browse_if_needed()
+                # Always verify dashboard items after searches, whatever their
+                # pacing. Each function logs skip vs run from the live page
+                # (not status.json alone).
+                if not self._stop_event.is_set() and self.daily_set is not None:
+                    self._run_daily_only()
+                    if not self._stop_event.is_set():
+                        self._run_bing_app_tasks()
+                    if not self._stop_event.is_set():
+                        self._run_edge_browse_if_needed()
 
             if self._stop_event.is_set():
                 self.log("Stopped.")
@@ -4171,17 +4183,87 @@ class AutoRewarderAPI:
                     except Exception as e:
                         self.log(f"[WARNING] Failed to update deduplication date: {e}")
         finally:
-            # Persist this run's activity + balance before unlocking, so a
-            # GUI refresh triggered by enable_start_button() reads fresh stats.
+            self._end_run()
+
+    def _begin_run(self, unattended=False):
+        """
+        Reserve this account for one run and reset the run's counters.
+
+        Args:
+            unattended (bool): Nobody is there to press Start again, so wait
+                longer for another AutoRewarder that is using the account.
+
+        Returns:
+            bool: False if the run cannot start; nothing stays reserved then.
+        """
+        if not self._run_lock.acquire(blocking=False):
+            self.log("[WARNING] A run is already in progress.")
+            return False
+
+        seq = self._run_seq
+        browser = self.driver_manager
+        balance_lock = getattr(self, "_balance_lock", None)
+        problem = ""
+        if balance_lock is not None and not self._wait_for_balance_read(balance_lock):
+            problem = "A background read is using this profile. Try again shortly."
+        elif not browser.claim():
+            self.log(f"{_ACCOUNT_IN_USE} Waiting for it to finish...")
+            if not browser.claim(
+                BALANCE_READ_WAIT * (4 if unattended else 1),
+                cancelled=lambda: seq != self._run_seq,
+            ):
+                problem = f"{_ACCOUNT_IN_USE} Try again when it finishes."
+        if problem:
+            self._run_lock.release()
+            self.log(f"[WARNING] {problem}")
+            self._enable_start_button()
+            return False
+
+        self._stop_event.clear()
+        if seq != self._run_seq:
+            browser.release()
+            self._run_lock.release()
+            self._safe_log("Stopped before start.")
+            return False
+
+        # _run_phase / _run_daily_only feed these counters, and
+        # _record_session_stats() folds them into stats.json at the end.
+        self._run_browser = browser
+        self._session_counts = dict.fromkeys(_SESSION_COUNTERS, 0)
+        self._baseline_day = None
+        self._last_scraped_balance = None
+        self._live_balance_snapshot = None
+        self._daily_set_attempted = False
+        self._visual_search_attempted = False
+        return True
+
+    def _end_run(self):
+        """Save the run's results, then let another run use the account."""
+        # Persist before unlocking, so the refresh that enable_start_button()
+        # triggers in the window reads fresh stats.
+        try:
+            self._record_session_stats()
+        finally:
+            self._run_browser.release()
+            self._run_lock.release()
+        self._enable_start_button()
+
+    def _enable_start_button(self):
+        """Tell the window, if there is one, that a new run can start."""
+        if self._webview_window:
             try:
-                self._record_session_stats()
-            finally:
-                self._run_lock.release()
-            try:
-                if self._webview_window:
-                    self._webview_window.evaluate_js("enable_start_button()")
+                self._webview_window.evaluate_js("enable_start_button()")
             except Exception:
                 pass
+
+    def run_edge_minutes(self):
+        """Run only the leftover Edge-browsing minutes (button on the phone)."""
+        if not self._begin_run():
+            return
+        try:
+            self._run_edge_browse_if_needed()
+        finally:
+            self._end_run()
 
     def _capture_initial_balance(self, navigate=False):
         """

@@ -118,6 +118,7 @@ class LoginStartupTests(unittest.TestCase):
         api._run_lock = threading.Lock()
         api._run_seq = 0
         api._stop_event = threading.Event()
+        api.driver_manager = Mock()
         api.global_settings = Mock()
         api.log = Mock()
         api._report = Mock()
