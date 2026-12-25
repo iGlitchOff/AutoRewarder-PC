@@ -61,6 +61,26 @@ class EdgeOwnershipTests(TestCase):
         own.kill.assert_called_once_with()
         command.assert_not_called()
 
+    def test_newest_version_wins_over_alphabetical_order(self):
+        with TemporaryDirectory() as root:
+            edge = Path(root) / "Edge"
+            cache = Path(root) / ".cache" / "selenium" / "msedgedriver" / "win64"
+            for version in ("152.0.4191.66", "152.0.4191.100", "99.0.1150.30"):
+                (edge / version).mkdir(parents=True)
+            for version in ("152.0.4191.9", "152.0.4191.70"):
+                (cache / version).mkdir(parents=True)
+                (cache / version / "msedgedriver.exe").touch()
+            with patch.object(
+                DriverManager,
+                "edge_binary",
+                staticmethod(lambda: str(edge / "msedge.exe")),
+            ), patch("os.path.expanduser", return_value=root):
+                self.assertEqual(DriverManager._edge_version(), "152.0.4191.100")
+                self.assertEqual(
+                    DriverManager(None)._msedgedriver_path(),
+                    str(cache / "152.0.4191.70" / "msedgedriver.exe"),
+                )
+
     def test_opening_the_app_does_not_run_edge_warmup(self):
         api = AutoRewarderAPI.__new__(AutoRewarderAPI)
         api._driver_loader_thread_started = False

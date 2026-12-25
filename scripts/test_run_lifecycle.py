@@ -6,10 +6,13 @@ import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
+
+from selenium.common.exceptions import WebDriverException
 
 from src.api import AutoRewarderAPI
 from src.emulator.driver import DriverManager
+from src.search import engine
 
 STEPS = ("_run_phase", "_run_daily_only", "_run_bing_app_tasks")
 
@@ -235,6 +238,36 @@ class OneProcessPerAccountTests(RunLifecycleTests):
         self.assertFalse(waiting.is_alive())
         self.assertEqual(self.steps, [])
         self.assertFalse(self.api._run_lock.locked())
+
+
+class ConnectionTests(TestCase):
+    def search(self, error):
+        """Search three times; opening Bing fails with `error` the first time."""
+        driver = MagicMock()
+        driver.get.side_effect = [WebDriverException(error), None, None]
+        self.stop = threading.Event()
+        self.waits = []
+        with patch.multiple(
+            engine,
+            HumanBehavior=Mock(),
+            human_typing=Mock(),
+            wait_or_stop=lambda seconds, _stop: self.waits.append(seconds),
+        ), patch.object(engine.random, "choices", return_value=[{"name": "All"}]):
+            return engine.SearchEngine().perform_searches(
+                driver, ["one", "two", "three"], stop_event=self.stop
+            )
+
+    def test_losing_the_connection_for_a_moment_does_not_end_the_run(self):
+        done = self.search("unknown error: net::ERR_INTERNET_DISCONNECTED")
+        self.assertEqual(done, 2)
+        self.assertFalse(self.stop.is_set())
+        self.assertIn(engine.OFFLINE_RETRY_WAIT, self.waits)
+
+    def test_closing_the_browser_still_ends_the_run(self):
+        for error in ("disconnected: not connected to DevTools", "no such window"):
+            with self.subTest(error=error):
+                self.assertEqual(self.search(error), 0)
+                self.assertTrue(self.stop.is_set())
 
 
 class EdgeMinutesTests(RunLifecycleTests):

@@ -17,32 +17,11 @@ from selenium.webdriver.common.by import By
 
 from ..utils import human_typing, wait_or_stop
 from ..emulator import HumanBehavior
+from ..emulator.driver import is_browser_closed_error
 
-try:
-    from ..emulator.driver import is_browser_closed_error
-except ImportError:
-
-    def is_browser_closed_error(exc: Exception) -> bool:
-        if exc is None:
-            return False
-        msg = str(exc).lower()
-        return any(
-            needle in msg
-            for needle in (
-                "no such window",
-                "target frame detached",
-                "web view not found",
-                "chrome not reachable",
-                "disconnected",
-                "invalid session id",
-                "session deleted",
-                "not connected to devtools",
-                "unable to connect",
-                "connection refused",
-                "maxretryerror",
-                "forcibly closed",
-            )
-        )
+# Pause after a search fails without a connection. Those failures are instant,
+# so a short outage would otherwise use up every query left.
+OFFLINE_RETRY_WAIT = 15.0
 
 
 # Rewards' "visual search streak" mission credits a search only when it starts
@@ -524,6 +503,8 @@ class SearchEngine:
                 self._add_to_history(
                     f"Search: {query}", f"[ERROR] WebDriver Error: {short_error}"
                 )
+                if "net::err_" in str(e).lower():
+                    wait_or_stop(OFFLINE_RETRY_WAIT, stop_event)
 
             except Exception as e:
                 if stop_event is not None and stop_event.is_set():
