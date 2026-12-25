@@ -913,9 +913,16 @@ function render_account_trigger() {
     metaEl.textContent = current.first_setup_done ? `${t('account.ready_to_run')} · ${t('by_microsoft')}` : `${t('account.setup_pending')} · ${t('by_microsoft')}`;
     if (deleteBtn) deleteBtn.hidden = false;
     if (setupNotice) setupNotice.hidden = Boolean(current.first_setup_done);
+    if (setupNotice) {
+      const copy = setupNotice.querySelector('.account-setup-copy');
+      copy.dataset.i18n = setupOpen ? 'account.setup_open' : 'account.setup_explanation';
+      copy.textContent = t(copy.dataset.i18n);
+      if (setupOpen) setupNotice.hidden = false;
+    }
     if (setupBtn) {
       setupBtn.disabled = false;
-      setupBtn.textContent = t('account.configure');
+      setupBtn.dataset.i18n = setupOpen ? 'account.setup_show' : 'account.configure';
+      setupBtn.textContent = t(setupBtn.dataset.i18n);
     }
   } else {
     avatarEl.textContent = '+';
@@ -927,17 +934,35 @@ function render_account_trigger() {
   }
 }
 
+// True while a setup waits for the sign-in in its Edge window.
+let setupOpen = false;
+
+function set_setup_open(open) {
+  setupOpen = Boolean(open);
+  refresh_account_ui();
+}
+
+function show_setup_error(result) {
+  if (result && result.ok) return;
+  const error = result && result.error;
+  if (error === 'setup_open') show_toast(t('account.setup_open'), 'info', { duration: 8000 });
+  else if (error === 'bot_running') show_toast(t('account_bot_running'), 'warning');
+  else show_toast(t('account_setup_failed_start'), 'error');
+}
+
 function begin_current_account_setup() {
   const current = accountsCache.find(acc => acc.id === currentAccountId);
   if (!current || !window.pywebview || !pywebview.api) return;
   const button = document.getElementById('setupAccountBtn');
-  if (button) {
-    button.disabled = true;
-    button.textContent = t('account.opening_setup_short');
+  if (!setupOpen) {
+    if (button) {
+      button.disabled = true;
+      button.textContent = t('account.opening_setup_short');
+    }
+    show_toast(tf('account_open_login', { name: current.label }), 'info', { duration: 6000 });
   }
-  show_toast(tf('account.opening_setup', { name: current.label }), 'info', { duration: 6000 });
-  pywebview.api.rerun_setup(current.id).then(ok => {
-    if (!ok) show_toast(t('account_setup_failed_start'), 'error');
+  pywebview.api.rerun_setup(current.id).then(result => {
+    show_setup_error(result);
     refresh_account_ui();
   }).catch(function (err) {
     console.error('account setup failed:', err);
@@ -985,8 +1010,8 @@ async function prompt_and_create_account() {
 
   pywebview.api.create_account(trimmed).then(result => {
     if (!result || !result.ok) {
-      if (result && result.error === 'bot_running') {
-      show_toast(t('account_bot_running'), 'warning');
+      if (result && ['bot_running', 'setup_open'].includes(result.error)) {
+        show_setup_error(result);
       } else if (result && result.error === 'setup_failed') {
         show_toast(t('account_setup_failed'), 'warning');
       } else {

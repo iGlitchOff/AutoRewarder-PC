@@ -61,9 +61,10 @@ from .accounts import (
     GlobalSettingsManager,
 )
 from .emulator import DriverManager, HumanBehavior, edge_policy
-from .emulator.driver import PAGE_TIMEOUT
+from .emulator.driver import PAGE_TIMEOUT, is_browser_closed_error
 from .search import HistoryManager, SearchEngine, llm, resolve_search_locale
 from .dailytasks import DailySet
+from .dailytasks.new_dashboard import SIGN_IN_HOSTS
 from .dailytasks.rewards_api import membership_from_lines
 from .stats import (
     StatsManager,
@@ -96,6 +97,10 @@ OPEN_REFRESH_MAX_AGE = 600.0
 # A run started during that read waits for it instead of being refused.
 BALANCE_READ_WAIT = 45.0
 
+# A setup closes its own window only after the Microsoft sign-in page was in
+# use this long, and leaves Edge a moment to save the new session.
+SETUP_SIGN_IN_SECONDS = 3
+SETUP_CLOSE_DELAY = 3.0
 _ACCOUNT_IN_USE = "Another AutoRewarder is using this account."
 
 # Windows often opens the app before Wi-Fi is up, and a search sent while
@@ -2705,6 +2710,51 @@ class AutoRewarderAPI:
             return None
         return bridge.request_and_wait(kind, timeout=timeout)
 
+    # True while the Microsoft sign-in window of a setup is open, and when
+    # someone asked to see that window again.
+    _setup_open = False
+    _setup_show = False
+
+    def _set_setup_open(self, is_open):
+        """Tell the window whether a sign-in is waiting in Edge."""
+        self._setup_open = is_open
+        self._setup_show = False
+        if self._webview_window:
+            try:
+                self._webview_window.evaluate_js(
+                    f"set_setup_open({json.dumps(is_open)})"
+                )
+            except Exception:
+                pass
+
+    def _setup_block(self, action):
+        """
+        Say why a setup cannot start now, and show the one already open.
+
+        Args:
+            action (str): What was refused, for the log.
+
+        Returns:
+            dict: {ok: False, error: "setup_open" | "bot_running"}.
+        """
+        if self._setup_open:
+            self._setup_show = True
+            self.log("The Microsoft sign-in window is already open in Edge.")
+            return {"ok": False, "error": "setup_open"}
+        self.log(f"[WARNING] Cannot {action} while the bot is running.")
+        return {"ok": False, "error": "bot_running"}
+
+    def _read_points_after_setup(self):
+        """Show the points and level of an account that has just signed in."""
+
+        def _read():
+            try:
+                self.refresh_balance(silent=True)
+            except Exception as e:
+                self._safe_log(f"[WARNING] Points refresh failed: {e}")
+
+        threading.Thread(target=_read, daemon=True).start()
+
     def create_account(self, label):
         """
         Create a new account, select it, and run First Setup against it.
@@ -2718,9 +2768,9 @@ class AutoRewarderAPI:
             dict: {ok (bool), id (str), label (str)} on success, or {ok: False, error: str} on failure.
         """
         if not self._run_lock.acquire(blocking=False):
-            self.log("[WARNING] Cannot add an account while the bot is running.")
-            return {"ok": False, "error": "bot_running"}
+            return self._setup_block("add an account")
 
+        success = False
         try:
             previous_id = self.account_manager.current_id()
             new_account = self.account_manager.create(label)
@@ -2746,6 +2796,8 @@ class AutoRewarderAPI:
                 self._run_lock.release()
             except Exception:
                 pass
+            if success:
+                self._read_points_after_setup()
 
     def switch_account(self, account_id):
         """
@@ -2845,14 +2897,15 @@ class AutoRewarderAPI:
             account_id (str): The ID of the account to run setup for.
 
         Returns:
-            bool: True if setup succeeded, False on failure or if the bot is running.
+            dict: {ok: True}, or {ok: False, error: str} with "setup_open",
+                "bot_running", "unknown_account" or "setup_failed".
         """
         if not self._run_lock.acquire(blocking=False):
-            self.log("[WARNING] Cannot re-run setup while the bot is running.")
-            return False
+            return self._setup_block("re-run setup")
+        ok = False
         try:
             if not self.account_manager.exists(account_id):
-                return False
+                return {"ok": False, "error": "unknown_account"}
 
             previous_id = self.account_manager.current_id()
             if account_id != previous_id:
@@ -2866,12 +2919,15 @@ class AutoRewarderAPI:
                 self._rebuild_account_context()
             self._broadcast_account_ui()
 
-            return ok
+            return {"ok": True} if ok else {"ok": False, "error": "setup_failed"}
         finally:
             try:
                 self._run_lock.release()
             except Exception:
                 pass
+            # Only the current account's points are on screen.
+            if ok and account_id == previous_id:
+                self._read_points_after_setup()
 
     # ------------------------------------------------------------------
     # First setup flow (scoped to the currently-active account)
@@ -2880,7 +2936,8 @@ class AutoRewarderAPI:
     def _run_first_setup_for_current(self):
         """
         Open Bing in a visible Edge window for the user to log in manually.
-        Returns True on success (browser closed after login attempt), False on error.
+        Returns True on success (signed in, or browser closed after the login
+        attempt), False on error.
 
         On Windows, temporarily disables the browser-level Microsoft sign-in
         policy (BrowserSignin=0) so Edge does not silently authenticate using
@@ -2896,9 +2953,49 @@ class AutoRewarderAPI:
             self.log(f"[WARNING] {_ACCOUNT_IN_USE} Try again when it finishes.")
             return False
         try:
+            self._set_setup_open(True)
             return self._first_setup_in_edge()
         finally:
+            self._set_setup_open(False)
             browser.release()
+
+    def _wait_for_sign_in(self, driver):
+        """
+        Wait until the person signs in or closes the setup window.
+
+        It counts as signed in only when Rewards shows the account after the
+        Microsoft sign-in page was in use. A profile that opens Rewards by
+        itself is left open, so that another account can be chosen there.
+
+        Returns:
+            bool: True if signed in, False if the window was closed.
+        """
+        at_sign_in = 0
+        while True:
+            handles = driver.window_handles
+            if not handles:
+                return False
+            try:
+                if self._setup_show:
+                    self._setup_show = False
+                    driver.execute_cdp_cmd("Page.bringToFront", {})
+                host = urlsplit(driver.current_url or "").hostname
+                if host in SIGN_IN_HOSTS:
+                    at_sign_in += 1
+                elif (
+                    at_sign_in >= SETUP_SIGN_IN_SECONDS
+                    and host == "rewards.bing.com"
+                    and scrape_points_balance(driver) is not None
+                ):
+                    return True
+            except Exception as e:
+                # The tab in use was closed; go on with one that is still open.
+                if is_browser_closed_error(e):
+                    try:
+                        driver.switch_to.window(handles[0])
+                    except Exception:
+                        pass
+            time.sleep(1)
 
     def _first_setup_in_edge(self):
         """Run First Setup once this account's Edge is reserved."""
@@ -2954,10 +3051,12 @@ class AutoRewarderAPI:
 - Enter the email and password yourself; don't pick a suggested account.
 - If Microsoft still auto-connects another account, click the avatar
   (top-right on Bing) and choose 'Sign in with a different account'.
-- Close the browser when you're done.""")
+- The window closes by itself once Rewards shows your account.
+  If it stays open after you sign in, close it.""")
 
-            while len(setup_driver.window_handles) > 0:
-                time.sleep(1)
+            if self._wait_for_sign_in(setup_driver):
+                self.log("Signed in. Closing the browser...")
+                time.sleep(SETUP_CLOSE_DELAY)
 
             setup_succeeded = True
 

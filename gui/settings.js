@@ -73,10 +73,8 @@ function render_accounts_section(accounts) {
     resetupBtn.setAttribute('aria-label', resetupBtn.title);
     resetupBtn.innerHTML = ACCOUNT_ICONS.setup;
     resetupBtn.addEventListener('click', () => {
-      show_toast(tf('account.opening_setup', { name: acc.label }), 'info', { duration: 6000 });
-      pywebview.api.rerun_setup(acc.id).then(ok => {
-        if (!ok) show_toast(t('account_setup_failed_start'), 'error');
-      });
+      if (!setupOpen) show_toast(tf('account_open_login', { name: acc.label }), 'info', { duration: 6000 });
+      pywebview.api.rerun_setup(acc.id).then(show_setup_error);
     });
 
     const deleteBtn = document.createElement('button');

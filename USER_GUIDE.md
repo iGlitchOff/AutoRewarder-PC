@@ -76,10 +76,10 @@ First Setup creates a dedicated Edge profile for each account. This keeps it sep
 
 <img src="assets/screenshots/new_sign_in/sign_in_2.png" width="400">
 
-4. Close the browser window when done
+4. The window closes by itself once Rewards shows your account. If it stays open after you sign in, close it.
 5. The account will show as **Ready**
 
-If an existing account shows **Setup pending**, use the **Complete setup** button below the account card. Saved points can still be displayed while this browser profile needs its Microsoft session confirmed. The setup flow keeps the profile's saved session; sign in if Microsoft asks, then close the Edge window.
+If an existing account shows **Setup pending**, use the **Complete setup** button below the account card. Saved points can still be displayed while this browser profile needs its Microsoft session confirmed. The setup flow keeps the profile's saved session; sign in if Microsoft asks. If Rewards opens without asking, check that it is the right account and close the Edge window.
 
 ### Multiple Accounts
 
@@ -108,7 +108,7 @@ Adding another account is slightly different, so please follow these steps:
 > [!IMPORTANT]
 > Go to the Rewards dashboard and accept terms and cookies for the new account to make sure it's fully set up.
 
-7. Close the browser window when done
+7. The window closes by itself once Rewards shows your account. If it stays open after you sign in, close it.
 
 > [!NOTE]
 > Repeat this to add more accounts.
@@ -436,7 +436,7 @@ A: Currently, the pre-built installer and standalone executable are only availab
 
 **Last Updated**: December 2026
 
-**Version**: 4.5.20
+**Version**: 4.5.21
 
 Enjoy using AutoRewarder! 🎉
 

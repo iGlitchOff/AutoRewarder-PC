@@ -2,7 +2,7 @@
 
 AutoRewarder PC es la aplicación de Windows que centraliza las búsquedas y tareas de Microsoft Rewards desde una interfaz gráfica. También puede coordinarse con la aplicación móvil para enviar comandos, consultar el estado del teléfono y ejecutar las búsquedas móviles disponibles.
 
-> Versión documentada: **4.5.20**<br>
+> Versión documentada: **4.5.21**<br>
 > Repositorio de esta distribución: [iGlitchOff/AutoRewarder-PC](https://github.com/iGlitchOff/AutoRewarder-PC)
 
 ## Qué hace
@@ -55,7 +55,7 @@ Si junto al ejecutable ya existe una carpeta `config`, esa instalación guarda a
 
 ## Recuperación manual del actualizador
 
-La versión 4.5.20 sigue la [base 4.5 de Safarsin](https://github.com/safarsin/AutoRewarder/releases/tag/v4.5). Si usas 4.6.0, instala el ZIP una vez siguiendo estos pasos: esa versión solo detecta números mayores. Para recibir actualizaciones sin permisos de administrador, usa la carpeta de usuario <code>%LOCALAPPDATA%\Programs\AutoRewarder</code> y verifica que el acceso directo apunte a esa copia.
+La versión 4.5.21 sigue la [base 4.5 de Safarsin](https://github.com/safarsin/AutoRewarder/releases/tag/v4.5). Si usas 4.6.0, instala el ZIP una vez siguiendo estos pasos: esa versión solo detecta números mayores. Para recibir actualizaciones sin permisos de administrador, usa la carpeta de usuario <code>%LOCALAPPDATA%\Programs\AutoRewarder</code> y verifica que el acceso directo apunte a esa copia.
 
 1. Cierra AutoRewarder y el helper, incluido su icono en la bandeja.
 2. Guarda una copia de `%LOCALAPPDATA%\AutoRewarder` y, si existe, de la carpeta `config` junto al ejecutable.
@@ -249,7 +249,7 @@ Para compilar y empaquetar las dos ediciones de Windows, instala PyInstaller en 
 python -m PyInstaller --noconfirm --clean AutoRewarder_Updater.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder.spec
 python -m PyInstaller --noconfirm --clean AutoRewarder_Portable.spec
-python scripts/package_windows.py 4.5.20
+python scripts/package_windows.py 4.5.21
 ```
 
 ### Publicar una versión
