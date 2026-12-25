@@ -1,5 +1,7 @@
 """Regression tests for the Windows sign-in and scheduled entry points."""
 
+import json
+import multiprocessing
 import os
 import runpy
 import sys
@@ -11,10 +13,29 @@ from unittest.mock import MagicMock, Mock, patch
 
 from src.api import AutoRewarderAPI
 
+ENTRY = Path(__file__).resolve().parents[1] / "AutoRewarder.py"
+
+
+def _open_real_window(steps):
+    """Run the whole app in its own process, with only the Edge work replaced."""
+
+    def search(api, mobile, count, **_options):
+        steps.put("mobile searches" if mobile else "PC searches")
+        api._session_counts["mobile" if mobile else "pc"] += count
+
+    with patch.multiple(
+        AutoRewarderAPI,
+        _run_phase=search,
+        _run_daily_only=lambda api: steps.put("daily tasks"),
+        _run_bing_app_tasks=lambda api: steps.put("check-in and news"),
+        _run_edge_browse_if_needed=lambda api: steps.put("Edge minutes"),
+    ):
+        sys.argv = [str(ENTRY), "--from-login"]
+        runpy.run_path(str(ENTRY), run_name="__main__")
+
 
 class LoginStartupTests(unittest.TestCase):
     def launch(self, api, *arguments):
-        entry = Path(__file__).resolve().parents[1] / "AutoRewarder.py"
         api._login_autorun = AutoRewarderAPI._login_autorun.__get__(api)
         api.is_driver_loading = False
         api._webview_window = None
@@ -22,14 +43,14 @@ class LoginStartupTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as folder,
             patch.dict(os.environ, {"LOCALAPPDATA": folder}),
-            patch.object(sys, "argv", [str(entry), *arguments]),
+            patch.object(sys, "argv", [str(ENTRY), *arguments]),
             patch.object(sys, "excepthook"),
             patch.object(threading, "excepthook"),
             patch("AutoRewarder_CLI._create_headless_api", return_value=api),
             patch("AutoRewarder_CLI.console_log"),
             self.assertRaises(SystemExit) as result,
         ):
-            runpy.run_path(str(entry), run_name="__main__")
+            runpy.run_path(str(ENTRY), run_name="__main__")
         self.assertEqual(result.exception.code, 0)
 
     def test_sign_in_uses_pending_work_even_without_an_account_schedule(self):
@@ -197,7 +218,6 @@ class LoginWindowTests(unittest.TestCase):
         return " ".join(str(call.args[0]) for call in self.api.log.call_args_list)
 
     def test_only_the_sign_in_launch_starts_work_by_itself(self):
-        entry = Path(__file__).resolve().parents[1] / "AutoRewarder.py"
         for arguments, expected in ((["--from-login"], 1), ([], 0)):
             with (
                 self.subTest(arguments=arguments),
@@ -208,13 +228,13 @@ class LoginWindowTests(unittest.TestCase):
                 with (
                     patch.dict(os.environ, {"LOCALAPPDATA": tmp}),
                     patch.dict(sys.modules, {"webview": MagicMock(windows=[])}),
-                    patch.object(sys, "argv", [str(entry), *arguments]),
+                    patch.object(sys, "argv", [str(ENTRY), *arguments]),
                     patch.object(sys, "excepthook"),
                     patch.object(threading, "excepthook"),
                     patch("src.gui_assets.repair_bundled_gui", return_value=0),
                     patch("src.api.AutoRewarderAPI", return_value=api),
                 ):
-                    runpy.run_path(str(entry), run_name="__main__")
+                    runpy.run_path(str(ENTRY), run_name="__main__")
                 self.assertEqual(api.enable_login_autorun.call_count, expected)
 
     def test_runs_everything_pending_and_then_closes_the_window(self):
@@ -300,6 +320,53 @@ class LoginWindowTests(unittest.TestCase):
         self.assertEqual(order, ["run", "update"])
         options = self.api._launch_windows_updater.call_args.kwargs
         self.assertEqual(options, {"automatic": True, "restart": False})
+
+
+@unittest.skipUnless(
+    sys.platform == "win32" and os.environ.get("CI"), "opens the app's real window"
+)
+class RealWindowTests(unittest.TestCase):
+    def test_sign_in_does_everything_and_then_the_app_closes(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+            data = Path(home, "AppData", "Local", "AutoRewarder")
+            account = data / "accounts" / "a1"
+            account.mkdir(parents=True)
+            for path, content in (
+                (data / "accounts.json", [{"id": "a1", "label": "Test"}]),
+                (
+                    data / "settings.json",
+                    {"current_account_id": "a1", "queries_pc": 3, "queries_mobile": 2},
+                ),
+                (account / "meta.json", {"first_setup_done": True}),
+            ):
+                path.write_text(json.dumps(content), encoding="utf-8")
+
+            process = multiprocessing.get_context("spawn")
+            steps = process.Queue()
+            app = process.Process(target=_open_real_window, args=(steps,))
+            folders = {"USERPROFILE": home, "LOCALAPPDATA": str(data.parent)}
+            with patch.dict(os.environ, folders):
+                app.start()
+            app.join(90)
+            closed = app.exitcode is not None
+            app.kill()
+            app.join()
+            log = (data / "background_log.txt").read_text(encoding="utf-8")
+
+        self.assertTrue(closed, f"The window stayed open.\n{log}")
+        self.assertEqual(app.exitcode, 0, log)
+        self.assertEqual(
+            [steps.get(timeout=5) for _ in range(5)],
+            [
+                "PC searches",
+                "mobile searches",
+                "daily tasks",
+                "check-in and news",
+                "Edge minutes",
+            ],
+        )
+        self.assertIn("Run finished.", log)
+        self.assertIn("Sign-in run: finished. Closing.", log)
 
 
 class UpdaterRestartTests(unittest.TestCase):
