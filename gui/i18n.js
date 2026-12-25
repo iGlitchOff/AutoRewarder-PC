@@ -410,7 +410,6 @@ const UI_COPY = {
   "account.delete": { en: "Delete", es: "Eliminar", pt: "Excluir", zh: "删除" },
   "account.delete_question": { en: "Delete \"{name}\"?", es: "¿Eliminar \"{name}\"?", pt: "Excluir \"{name}\"?", zh: "删除“{name}”？" },
   "account.rename_prompt": { en: "Enter a new name for \"{name}\".", es: "Escribe un nuevo nombre para \"{name}\".", pt: "Digite um novo nome para \"{name}\".", zh: "请输入“{name}”的新名称。" },
-  "account.opening_setup": { en: "Opening browser to set up \"{name}\"…", es: "Abriendo el navegador para configurar \"{name}\"…", pt: "Abrindo o navegador para configurar \"{name}\"…", zh: "正在打开浏览器设置“{name}”…" },
   "account.same_microsoft": { en: "Same Microsoft account · mobile companion", es: "Misma cuenta Microsoft · app móvil", pt: "Mesma conta Microsoft · app móvel", zh: "同一个 Microsoft 账户 · 手机端" },
 
   // Mobile & Bridge keys (every key used by phone.html, phone.js, and PC phone row)
@@ -593,7 +592,7 @@ const UI_COPY = {
   "add_account_title": { en: "Add a new account", es: "Agregar nueva cuenta", pt: "Adicionar nova conta", zh: "添加新账户" },
   "add_account_hint": { en: "Give this account a label — you can rename it anytime.", es: "Escribe un nombre para identificar esta cuenta.", pt: "Dê um nome para identificar esta conta.", zh: "为此账户输入名称，之后可随时修改。" },
   "continue": { en: "Continue", es: "Continuar", pt: "Continuar", zh: "继续" },
-  "account_open_login": { en: "Opening Edge for \"{name}\". Sign in to Microsoft Rewards, then close the browser.", es: "Abriendo Edge para \"{name}\". Inicia sesión en Microsoft Rewards y luego cierra el navegador.", pt: "Abrindo o Edge para \"{name}\". Entre no Microsoft Rewards e feche o navegador.", zh: "正在为“{name}”打开 Edge。请登录 Microsoft Rewards 后关闭浏览器。" },
+  "account_open_login": { en: "Opening Edge for \"{name}\". Sign in and the window will close by itself.", es: "Abriendo Edge para \"{name}\". Inicia sesión y la ventana se cerrará sola.", pt: "Abrindo o Edge para \"{name}\". Entre na conta e a janela será fechada sozinha.", zh: "正在为“{name}”打开 Edge。登录后窗口会自动关闭。" },
   "account_bot_running": { en: "Cannot add an account while a run is active.", es: "No se puede agregar una cuenta durante una ejecución.", pt: "Não é possível adicionar uma conta durante uma execução.", zh: "运行期间无法添加账户。" },
   "account_setup_failed": { en: "Setup cancelled — account was not created.", es: "Configuración cancelada: no se creó la cuenta.", pt: "Configuração cancelada — a conta não foi criada.", zh: "设置已取消，未创建账户。" },
   "account_created": { en: "Account \"{name}\" is ready.", es: "La cuenta \"{name}\" está lista.", pt: "A conta \"{name}\" está pronta.", zh: "账户“{name}”已就绪。" },
@@ -640,6 +639,8 @@ const UI_COPY = {
   "account_setup_failed_start": { en: "Setup could not be started.", es: "No se pudo iniciar la configuración.", pt: "Não foi possível iniciar a configuração.", zh: "无法启动设置。" },
   "account.configure": { en: "Complete setup", es: "Completar configuración", pt: "Concluir configuração", zh: "完成设置" },
   "account.setup_explanation": { en: "Saved points can remain visible while this browser profile still needs setup.", es: "Los puntos guardados pueden seguir visibles aunque este perfil del navegador todavía necesite configuración.", pt: "Os pontos salvos podem continuar visíveis enquanto este perfil do navegador ainda precisa ser configurado.", zh: "浏览器配置仍待完成时，之前保存的积分仍会显示。" },
+  "account.setup_open": { en: "Sign in with your Microsoft account in the Edge window. It closes by itself when Rewards opens; if it stays open, close it.", es: "Inicia sesión con tu cuenta de Microsoft en la ventana de Edge. Se cierra sola cuando abre Rewards; si sigue abierta, ciérrala.", pt: "Entre com sua conta Microsoft na janela do Edge. Ela se fecha sozinha quando o Rewards abre; se continuar aberta, feche-a.", zh: "请在 Edge 窗口中登录你的 Microsoft 账户。打开 Rewards 后窗口会自动关闭；如果仍未关闭，请手动关闭。" },
+  "account.setup_show": { en: "Show Edge", es: "Ver la ventana", pt: "Ver a janela", zh: "显示窗口" },
   "account.opening_setup_short": { en: "Opening…", es: "Abriendo…", pt: "Abrindo…", zh: "正在打开…" },
   "account_delete_failed": { en: "Delete failed.", es: "No se pudo eliminar la cuenta.", pt: "Falha ao excluir a conta.", zh: "删除失败。" },
   "account_deleted_named": { en: "\"{name}\" deleted.", es: "Cuenta \"{name}\" eliminada.", pt: "Conta \"{name}\" excluída.", zh: "已删除“{name}”。" },

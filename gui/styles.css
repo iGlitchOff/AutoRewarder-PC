@@ -329,7 +329,8 @@ button {
   line-height: 1.4;
 }
 
-.account-setup-button { flex: 0 0 auto; }
+/* Two classes, so that the full width of .secondary-btn does not win. */
+.account-setup-cta .account-setup-button { flex: 0 0 auto; width: auto; }
 
 @media (max-width: 380px) {
   .account-setup-cta {

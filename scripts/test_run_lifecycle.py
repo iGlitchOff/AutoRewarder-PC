@@ -6,14 +6,16 @@ import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, PropertyMock, patch
 
-from selenium.common.exceptions import WebDriverException
+from selenium.common.exceptions import NoSuchWindowException, WebDriverException
 
 from src.api import AutoRewarderAPI
 from src.emulator.driver import DriverManager
 from src.search import engine
 
+LOGIN = "https://login.live.com/login.srf"
+REWARDS = "https://rewards.bing.com/dashboard"
 STEPS = ("_run_phase", "_run_daily_only", "_run_bing_app_tasks")
 
 # Another AutoRewarder: reserves the account's Edge until its input closes.
@@ -205,6 +207,59 @@ class OneProcessPerAccountTests(RunLifecycleTests):
         self.assertTrue(self.api._run_first_setup_for_current())
         self.assertTrue(reading.claim())
         reading.release()
+
+    def sign_in(self, *addresses, handles=None, balance=2938):
+        """Watch a setup window that shows one address per second."""
+        self.replace("src.api.time.sleep", Mock())
+        self.replace("src.api.scrape_points_balance", Mock(return_value=balance))
+        driver = MagicMock()
+        type(driver).window_handles = PropertyMock(
+            side_effect=handles or [["tab"]] * len(addresses) + [[]]
+        )
+        type(driver).current_url = PropertyMock(side_effect=addresses)
+        return self.api._wait_for_sign_in(driver), driver
+
+    def test_setup_ends_by_itself_after_signing_in(self):
+        self.assertTrue(self.sign_in(*[LOGIN] * 3, REWARDS)[0])
+
+    def test_setup_leaves_a_profile_that_was_already_signed_in_open(self):
+        self.assertFalse(self.sign_in(LOGIN, *[REWARDS] * 5)[0])
+
+    def test_setup_waits_while_rewards_does_not_show_the_account(self):
+        self.assertFalse(self.sign_in(*[LOGIN] * 3, *[REWARDS] * 3, balance=None)[0])
+
+    def test_setup_goes_on_when_one_of_two_tabs_is_closed(self):
+        signed_in, driver = self.sign_in(
+            *[LOGIN] * 3,
+            NoSuchWindowException("no such window"),
+            REWARDS,
+            handles=[["a", "b"]] * 3 + [["b"]] * 2,
+        )
+        self.assertTrue(signed_in)
+        driver.switch_to.window.assert_called_once_with("b")
+
+    def test_a_second_setup_shows_the_window_that_is_already_open(self):
+        self.api._run_lock.acquire()
+        for start in (
+            lambda: self.api.rerun_setup("a"),
+            lambda: self.api.create_account("b"),
+        ):
+            self.api._setup_open = False
+            self.assertEqual(start(), {"ok": False, "error": "bot_running"})
+            self.api._set_setup_open(True)
+            self.assertEqual(start(), {"ok": False, "error": "setup_open"})
+            self.assertTrue(self.api._setup_show)
+        self.api.account_manager.create.assert_not_called()
+
+    def test_points_are_read_once_after_a_successful_setup(self):
+        self.api._broadcast_account_ui = Mock()
+        self.api._read_points_after_setup = Mock()
+        for worked in (False, True):
+            self.api._first_setup_in_edge = Mock(return_value=worked)
+            self.assertEqual(self.api.rerun_setup("a")["ok"], worked)
+            self.assertFalse(self.api._setup_open)
+            self.assertFalse(self.api._run_lock.locked())
+        self.api._read_points_after_setup.assert_called_once_with()
 
     def test_an_account_in_use_is_not_deleted(self):
         self.api._remove_account_autostart = Mock()

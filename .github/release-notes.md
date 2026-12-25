@@ -2,6 +2,11 @@ Basada en la [4.5 de Safarsin](https://github.com/safarsin/AutoRewarder/releases
 
 ## Español
 
+- Al agregar una cuenta, la ventana de Edge se cierra sola cuando terminas de iniciar sesión, y la app lee tus puntos enseguida. Antes había que cerrarla a mano y la app no lo decía.
+- Si vuelves a pulsar el botón con esa ventana abierta, la app te lo explica y la muestra, en vez de decir que no se pudo iniciar.
+
+De la 4.5.20:
+
 - El inicio con Windows vuelve a funcionar: la app espera el internet, hace todo lo pendiente del día y se cierra sola. Si pulsas Detener o algo falla, queda abierta.
 - Abrir la ventana ya no corta una ejecución programada. Cada cuenta admite una sola ejecución a la vez.
 - El horario avanzado también hace las tareas diarias, el check-in, las noticias y los minutos de Edge.
@@ -21,6 +26,11 @@ Desde 4.4.10 y 4.4.11 la app se actualiza sola. En Archivos de programa muestra 
 Si usas la 4.6.0, instala el ZIP de tu edición una vez siguiendo la [guía de actualización](https://github.com/iGlitchOff/AutoRewarder-PC#recuperación-manual-del-actualizador).
 
 ## English
+
+- When you add an account, the Edge window closes by itself once you have signed in, and the app reads your points right away. Before, you had to close it and the app did not say so.
+- Pressing the button again while that window is open explains it and shows the window, instead of saying that setup could not start.
+
+From 4.5.20:
 
 - Starting with Windows works again: the app waits for the internet, does everything pending for the day and closes by itself. If you press Stop or something fails, it stays open.
 - Opening the window no longer cuts a scheduled run short. Each account allows one run at a time.
@@ -42,6 +52,11 @@ If you use 4.6.0, install the ZIP for your edition manually once.
 
 ## Português
 
+- Ao adicionar uma conta, a janela do Edge se fecha sozinha quando você termina de entrar, e o app lê seus pontos em seguida. Antes era preciso fechá-la e o app não avisava.
+- Se você clicar de novo no botão com essa janela aberta, o app explica e mostra a janela, em vez de dizer que não foi possível iniciar.
+
+Da 4.5.20:
+
 - O início com o Windows voltou a funcionar: o app espera a internet, faz tudo o que falta no dia e fecha sozinho. Se você clicar em Parar ou algo falhar, ele fica aberto.
 - Abrir a janela não interrompe mais uma execução agendada. Cada conta permite uma execução por vez.
 - O agendamento avançado também faz as tarefas diárias, o check-in, as notícias e os minutos do Edge.
@@ -61,6 +76,11 @@ Nas versões 4.4.10 e 4.4.11 o app se atualiza sozinho. Em Arquivos de Programas
 Se você usa a 4.6.0, instale manualmente o ZIP da sua edição uma vez.
 
 ## 中文
+
+- 添加账户时，登录完成后 Edge 窗口会自动关闭，应用会立即读取你的积分。以前需要手动关闭，而应用没有说明。
+- 如果该窗口仍打开时再次点击按钮，应用会说明情况并显示该窗口，而不是提示无法启动设置。
+
+4.5.20 的更新：
 
 - 随 Windows 启动恢复正常：应用会等待网络连接，完成当天所有未完成的任务，然后自动关闭。如果你点击停止或出现错误，窗口会保持打开。
 - 打开窗口不再中断计划任务。每个账户同一时间只能运行一次。
