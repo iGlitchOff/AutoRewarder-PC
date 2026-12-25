@@ -412,7 +412,7 @@
         </section>
 
         <section class="settings-group">
-          <div class="settings-group-title" data-i18n="run_order">Run order</div>
+          <div class="settings-group-title" data-i18n="run_order">Order and speed</div>
           <label class="settings-row">
             <div class="settings-row-text">
               <div class="settings-row-label" data-i18n="daily_first">Daily tasks first</div>
@@ -420,6 +420,16 @@
             </div>
             <span class="toggle-compact">
               <input type="checkbox" id="dailyFirstToggle">
+              <span class="toggle-pill"></span>
+            </span>
+          </label>
+          <label class="settings-row">
+            <div class="settings-row-text">
+              <div class="settings-row-label" data-i18n="fast_searches">Fast searches</div>
+              <div class="settings-row-hint" data-i18n="fast_searches_hint">Skips the breaks and shortens the waits, about half the time. If Rewards counts fewer searches, turn it off.</div>
+            </div>
+            <span class="toggle-compact">
+              <input type="checkbox" id="fastSearchesToggle">
               <span class="toggle-pill"></span>
             </span>
           </label>

@@ -200,11 +200,12 @@ This toggle controls whether you can see Microsoft Edge while searches are happe
 
 ### Task availability and run order
 
-Three switches in the Settings window decide which tasks run and when:
+These switches in the Settings window decide which tasks run, when, and how fast:
 
 - **Daily tasks:** the Daily Set, points ready to claim, more activities, punchcards and Edge minutes. On by default.
 - **Visual search:** runs on its own, even with daily tasks off. On by default.
 - **Daily tasks first:** runs the daily tasks before the searches. Off by default. `AutoRewarder_CLI.py --daily-first` does the same for one run without changing the setting.
+- **Fast searches:** skips the breaks and shortens the waits on each page, about half the time. Off by default. The pause between searches you set above still applies. Turn it off if Rewards counts fewer searches.
 
 `AutoRewarder_CLI.py --visible` shows the browser window during a command-line run.
 

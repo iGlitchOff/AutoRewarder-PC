@@ -11,6 +11,7 @@ from src.api import AutoRewarderAPI
 from src.dailytasks import new_dashboard
 from src.dailytasks.rewards_api import membership_from_lines
 from src.dailytasks.runner import DailySet
+from src.search.engine import SearchEngine
 
 ROOT = Path(__file__).resolve().parents[1]
 CARD = "https://www.bing.com/search?q=card{}&form=daily"
@@ -306,6 +307,35 @@ class OptionTests(TestCase):
         self.assertEqual(ask.call_args.args[0], 20)
         self.assertEqual((first, second), (["Receta"], ["q0", "q1"]))
 
+    def test_fast_searches_skip_breaks_and_keep_the_chosen_delay(self):
+        def waits(fast):
+            engine = SearchEngine(logger=Mock())
+            engine._find_search_box = Mock()
+            driver = Mock(window_handles=["main"])
+            pauses = []
+            with patch("src.search.engine.HumanBehavior") as human, patch(
+                "src.search.engine.human_typing"
+            ), patch(
+                "src.search.engine.wait_or_stop",
+                side_effect=lambda seconds, _stop: pauses.append(seconds),
+            ), patch(
+                "src.search.engine.random.choices",
+                side_effect=lambda tabs, **_kw: [tabs[0]],
+            ), patch.object(
+                engine, "get_coffee_break_count", return_value=2
+            ):
+                done = engine.perform_searches(
+                    driver, ["a"] * 6, search_delay_range=(6, 6), fast=fast
+                )
+            self.assertEqual(done, 6)
+            return pauses, human.return_value.reading_pause
+
+        normal, _ = waits(False)
+        quick, reading = waits(True)
+        self.assertEqual((normal.count(6), quick.count(6)), (6, 6))
+        self.assertGreaterEqual(max(normal), 15)
+        self.assertEqual((max(quick), reading), (6, (2, 4)))
+
     def test_command_line_flags_do_not_touch_saved_settings(self):
         api = Mock()
         with patch.object(cli, "AutoRewarderAPI", return_value=api):
@@ -322,6 +352,7 @@ class OptionTests(TestCase):
             "enableDailyTasksToggle",
             "enableVisualSearchToggle",
             "dailyFirstToggle",
+            "fastSearchesToggle",
         ):
             self.assertEqual(page.count(f'id="{name}"'), 1)
             self.assertEqual(script.count(f"'{name}'"), 2)

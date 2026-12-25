@@ -38,6 +38,8 @@ class HumanBehavior:
         self.stop_event = stop_event
         # Stored in viewport coordinates (not document coordinates).
         self.last_mouse_position = [random.randint(100, 500), random.randint(100, 500)]
+        # Seconds spent on a page after scrolling it.
+        self.reading_pause = (5, 10)
 
     def _pause(self, seconds):
         """Sleep, but return immediately if Stop was requested."""
@@ -190,7 +192,7 @@ class HumanBehavior:
         self.driver.execute_script(smooth_scroll_script)
 
         # Wait a bit after scrolling (interruptible — Stop must not sit here)
-        self._pause(random.uniform(5, 10))
+        self._pause(random.uniform(*self.reading_pause))
 
     def move_to_element(
         self, element, steps=None, retries_left=1, scroll_into_view=True

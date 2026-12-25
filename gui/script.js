@@ -1110,6 +1110,8 @@ function open_settings_modal() {
     if (dailyToggle) dailyToggle.checked = options.enable_daily_tasks !== false;
     if (visualToggle) visualToggle.checked = options.enable_visual_search !== false;
     if (orderToggle) orderToggle.checked = Boolean(options.daily_first);
+    const fastToggle = document.getElementById('fastSearchesToggle');
+    if (fastToggle) fastToggle.checked = Boolean(options.fast_searches);
 
     // LLM search-term generation.
     const cfg = llmConfig || {};
@@ -1516,7 +1518,8 @@ async function save_settings() {
     await pywebview.api.set_task_options(
       document.getElementById('enableDailyTasksToggle').checked,
       document.getElementById('enableVisualSearchToggle').checked,
-      document.getElementById('dailyFirstToggle').checked
+      document.getElementById('dailyFirstToggle').checked,
+      document.getElementById('fastSearchesToggle').checked
     );
 
     const hideEl = document.getElementById('hideBrowserToggle');

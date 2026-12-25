@@ -11,7 +11,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from src.accounts.meta import AccountMetaManager
-from src.phone_bridge import PhoneBridge
+from src.phone_bridge import PhoneBridge, _proof
 
 
 class BridgeTests(TestCase):
@@ -36,6 +36,7 @@ class BridgeTests(TestCase):
             "queries_pc": 0,
             "queries_mobile": 0,
         }
+        self.api.account_manager.list.return_value = [{"id": "a"}, {"id": "b"}]
         self.api.ui_locale.return_value = "es"
         self.api._stop_event = threading.Event()
         self.api._stats_lock = threading.Lock()
@@ -91,11 +92,45 @@ class BridgeTests(TestCase):
         token = self.pair()
         meta = self.api.account_meta
         self.api.account_meta = AccountMetaManager("b")
-        self.assertEqual(self.request("/me", token=token)[0], 401)
+        # The phone deletes its link on "auth", so another open account differs.
+        self.assertEqual(
+            self.request("/me", token=token),
+            (409, {"ok": False, "error": "other_account"}),
+        )
         self.api.account_meta = meta
         self.assertEqual(self.request("/phone/unlink", {}, token)[0], 200)
         self.assertEqual(self.request("/me", token=token)[0], 401)
         self.assertEqual(meta.get_phones(), [])
+
+    def test_refused_codes_say_why_and_repeats_count_once(self):
+        status, result = self.request("/pair", {"code": "123456"})
+        self.assertEqual((status, result["error"]), (400, "code_expired"))
+        good = self.bridge.begin_pairing()["code"]
+        wrong = [f"{n:06d}" for n in range(9) if f"{n:06d}" != good]
+        for _ in range(10):
+            status, result = self.request("/pair", {"code": wrong[0]})
+        self.assertEqual((status, result["error"]), (400, "bad_code"))
+        self.assertIn("no coincide", result["message"])
+        for code in wrong[1:7]:
+            self.assertEqual(self.request("/pair", {"code": code})[0], 400)
+        self.assertEqual(self.request("/pair", {"code": wrong[7]})[0], 429)
+        self.assertEqual(self.request("/pair", {"code": good})[0], 400)
+
+    def test_pc_proves_its_identity_for_the_address_that_was_reached(self):
+        token = self.pair()
+        nonce, phone_id = "ab" * 16, _proof(token, "id")[:16]
+        path = f"/verify?id={phone_id}&nonce={nonce}"
+        status, result = self.request(path)
+        self.assertEqual(status, 200)
+        host, port = self.server.server_address
+        self.assertEqual(
+            result["proofs"], [_proof(token, f"{nonce}|http://{host}:{port}")]
+        )
+        self.assertNotIn(token, json.dumps(result))
+        self.api.account_meta = AccountMetaManager("b")
+        self.assertEqual(self.request(path)[0], 200)
+        self.assertEqual(self.request(f"/verify?id={'0' * 16}&nonce={nonce}")[0], 401)
+        self.assertEqual(self.request(f"/verify?id={phone_id}&nonce=x")[0], 400)
 
     def test_active_pairing_is_scoped_to_account(self):
         code = self.bridge.begin_pairing()["code"]

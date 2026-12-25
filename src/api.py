@@ -1266,9 +1266,12 @@ class AutoRewarderAPI:
             "enable_daily_tasks": self.global_settings.get_enable_daily_tasks(),
             "enable_visual_search": self.global_settings.get_enable_visual_search(),
             "daily_first": self.global_settings.get_daily_first(),
+            "fast_searches": self.global_settings.get_fast_searches(),
         }
 
-    def set_task_options(self, enable_daily_tasks, enable_visual_search, daily_first):
+    def set_task_options(
+        self, enable_daily_tasks, enable_visual_search, daily_first, fast_searches
+    ):
         """
         Persist the task switches from Settings.
 
@@ -1277,6 +1280,7 @@ class AutoRewarderAPI:
                 Activities and punchcards.
             enable_visual_search (bool): Allow the visual search.
             daily_first (bool): Run those tasks before the searches.
+            fast_searches (bool): Skip the breaks and shorten the waits.
 
         Returns:
             bool: True once the switches are saved.
@@ -1284,10 +1288,12 @@ class AutoRewarderAPI:
         self.global_settings.set_enable_daily_tasks(enable_daily_tasks)
         self.global_settings.set_enable_visual_search(enable_visual_search)
         self.global_settings.set_daily_first(daily_first)
+        self.global_settings.set_fast_searches(fast_searches)
         self.log(
             f"Daily tasks: {'ON' if enable_daily_tasks else 'OFF'} — "
             f"Visual Search: {'ON' if enable_visual_search else 'OFF'} — "
-            f"Order: {'before' if daily_first else 'after'} searches"
+            f"Order: {'before' if daily_first else 'after'} searches — "
+            f"Fast searches: {'ON' if fast_searches else 'OFF'}"
         )
         return True
 
@@ -5305,6 +5311,7 @@ class AutoRewarderAPI:
                     on_success=_on_search,
                     on_ready=self._capture_initial_balance,
                     search_delay_range=search_delay_range,
+                    fast=self.global_settings.get_fast_searches(),
                 )
                 self._report(
                     f"Search: {'Mobile' if mobile else 'PC'}",

@@ -133,6 +133,7 @@ class GlobalSettingsManager:
             "force_visual_search": False,
             # Run the Daily Set before the PC phase's searches instead of after.
             "daily_first": False,
+            "fast_searches": False,
             # Default query counts.
             "queries_pc": 30,
             "queries_mobile": 20,
@@ -300,6 +301,16 @@ class GlobalSettingsManager:
         """Persist whether the Daily Set runs before the search queries."""
         settings = self.settings_for_update()
         settings["daily_first"] = bool(enabled)
+        self.save_settings(settings)
+
+    def get_fast_searches(self):
+        """Return whether searches skip the breaks and shorten the waits."""
+        return bool(self.get_settings().get("fast_searches", False))
+
+    def set_fast_searches(self, enabled):
+        """Persist whether searches skip the breaks and shorten the waits."""
+        settings = self.settings_for_update()
+        settings["fast_searches"] = bool(enabled)
         self.save_settings(settings)
 
     def get_queries_pc(self):
